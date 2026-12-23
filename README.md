@@ -1119,10 +1119,14 @@ stories/           the delivery board and a record of each change
 
 The test suite is hermetic: no Ollama, no model download, no network, and no Qdrant
 server: each test gets its own in-memory Qdrant. The few tests that only a real server can
-settle are marked `qdrant_server` and skipped unless `RAG_TEST_QDRANT_URL` names one:
+settle are marked `qdrant_server` and skipped unless `RAG_TEST_QDRANT_URL` names one. Give
+them a throwaway server, the image compose pins, with no key:
 
 ```bash
-RAG_TEST_QDRANT_URL=http://127.0.0.1:6333 uv run pytest -m qdrant_server
+docker run -d --rm --name qdrant-test -p 127.0.0.1:16333:6333 \
+  qdrant/qdrant:v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+RAG_TEST_QDRANT_URL=http://127.0.0.1:16333 uv run pytest -m qdrant_server
+docker stop qdrant-test
 ```
 
 Each works under a random collection name of its own, and removes it afterwards. CI
@@ -1164,11 +1168,43 @@ that `git blame` can skip it. GitHub's blame view reads that file. For a local
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
+`check` also audits the `eval` extra, which tier 2's scoring installs, from the lock alone:
+
+```bash
+(
+  set -o pipefail
+  uv export --no-dev --extra eval --no-emit-project --no-hashes --frozen \
+    | grep -v "sys_platform == 'darwin'" | sed 's/^\(torch==[^ ;]*\)+cpu/\1/' > /tmp/audit-eval.txt &&
+  test -s /tmp/audit-eval.txt
+) && uv run --no-sync pip-audit --no-deps --disable-pip -r /tmp/audit-eval.txt   # + ci.yml's ignores
+```
+
+An ignore is allowed only for an advisory with no fixed release, with its reason and date
+beside it in `ci.yml`. There are two exceptions (STATUS.md, caveat 37), and both end on
+2027-01-20 at the latest: pypdf's, whose fixed releases change the chunks, and transformers',
+whose flaw is in a server command nothing here runs.
+
 CI's second job, `eval-retrieval`, starts Qdrant as a service, ingests the corpus into
-it, runs tier 1 against its floors, and runs the `qdrant_server` tests. It is CI's only
-job that downloads models: it fetches the two from Hugging Face and caches them, and on a
-cache hit it runs offline. When it is red and `check` is green, retrieval quality moved,
-not the code.
+it, runs tier 1 against its floors, and runs the `qdrant_server` tests. It downloads the
+two models from Hugging Face and caches them, and on a cache hit it runs offline. When it
+is red and `check` is green, retrieval quality moved, not the code.
+
+`deploy-config` checks Prometheus's and Alertmanager's files, runs the alert rules' tests
+([Alerts](#alerts)), and resolves `compose.yaml` with `.env.example`. `container` builds the
+image as compose does, runs it once as compose runs it (read-only, under another uid, behind
+an init: liveness `200`, the health check `healthy`, every log line JSON, `143` on a
+SIGTERM), then scans it and the repository with Trivy:
+
+- **Trivy runs as its release binary,** checked against the sha256 in `ci.yml`, never through
+  a third-party action;
+- **an advisory with a fixed release fails the job** unless `.trivyignore.yaml` states why it
+  stands, until its date.
+
+**Once a week,** on Mondays, the whole workflow runs on `main`, so an advisory published
+since the last pull request turns it red. That run also scans every pinned third-party image
+(`scan-images`), under the same rule: their dated ignores are `.trivyignore.images.yaml`'s, and
+an expiry means bumping the pin or stating again why it stands. `gh workflow run CI` runs it by
+hand.
 
 ## Roadmap
 

@@ -4,7 +4,8 @@
 # makes it passable: ruff + pytest here (S1-2), coverage (S1-5), mypy (S1-6),
 # pip-audit (S1-8), the tier-1 retrieval eval (S2-3), the tier-2 check (S2-5b),
 # the format check (S3-1), Qdrant as a service and its server tests (S3-2), the
-# deploy files' checks and the alert rules' tests (S3-7b), and compose.yaml's (S3-9).
+# deploy files' checks and the alert rules' tests (S3-7b), and compose.yaml's, the
+# eval extra's audit, the image's build, smoke run and scan, and the weekly run (S3-9).
 #
 # The check job is hermetic by design: no Ollama, no model download, no network in
 # the suite. HF_HUB_OFFLINE is the tripwire for that: a test that tries to fetch an
@@ -21,18 +22,40 @@ name: CI
 #
 # tags is load-bearing: with branches alone, GitHub runs nothing for a tag push, and
 # each release is tagged with CI green on the tag itself (v0.2; S2-3's second review).
+#
+# The weekly run (DEC-24, S3-9) runs the whole workflow on main, so an advisory published
+# against the lock, the image or a pinned image turns it red without a pull request; it alone
+# scans the third-party images (scan-images). workflow_dispatch runs the same by hand, on
+# main from the Actions tab or `gh workflow run CI`.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "23 4 * * 1"  # Mondays, 04:23 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Trivy (DEC-24, caveat 30), run as its release binary, never aquasecurity/trivy-action, whose
+# tags were hijacked in March 2026 (CVE-2026-33634). The tarball is checked against this sha256
+# before it runs. The pin was verified on 2026-10-27, as DEC-24's recipe asks (S3-9's story has
+# the commands): the sha256 equals GitHub's asset digest and the release's checksums file; `gh
+# attestation verify` passes pinned to .github/workflows/reusable-release.yaml, refs/tags/v0.75.0
+# and its commit, 591e9799, and fails with another commit; 591e9799 is an ancestor of main; and
+# the release (2026-10-01, immutable) is over 14 days old, with no advisory naming it.
+env:
+  TRIVY_VERSION: "0.75.0"
+  TRIVY_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+
+# Every job runs on ubuntu-26.04, the image ubuntu-latest has named since 2026-10-19 (run
+# 40479409911 among them), so its next move is a commit here and not a surprise. The system
+# tools come from that image, the Docker daemon and its BuildKit among them.
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       HF_HUB_OFFLINE: "1"
       # Test on the same uv-managed CPython as development. .python-version says
@@ -84,6 +107,13 @@ jobs:
       - name: Test
         run: uv run pytest --cov=rag_qa
 
+      # The hosted fallback's real client (S3-6), which only its extra installs, so the step
+      # above skips the module. Its provider is a transport in the test: nothing is sent. The
+      # extra stays installed from here on, so the Audit step below sees what the image's
+      # fallback variant ships (RAG_IMAGE_EXTRAS=fallback) as well.
+      - name: Test the hosted fallback
+        run: uv run --extra fallback pytest tests/test_fallback_openai.py
+
       # Dependency audit (OWASP LLM05, SRS §11, S1-8). Audits what the Install step
       # installed, not uv.lock, which records both torch variants. A plain
       # `pip-audit` skips torch: it looks up `2.14.0+cpu` on PyPI, finds no such
@@ -115,14 +145,37 @@ jobs:
       #   GHSA-6c7f-9265-g8fw  time for many references to one missing object: reader.pages
       # The last seven need a hostile PDF in corpus/, which only the operator fills: the
       # corpus is trusted, and nothing uploads into it (ARCHITECTURE.md, Phase 3, item 9).
+      #
+      # Eight more were published on 2026-10-30 and 2026-12-22, before S3-9 merged, and the
+      # maintainer extended the exception to them on 2026-12-23, for the same reason (6.21.3,
+      # 6.21.4 and 7.2.0 fix them). All need a hostile PDF in corpus/ too:
+      #   GHSA-5849-834g-hvw5  an endless loop at EOF, with no trailer: any read
+      #   GHSA-cggf-277g-3q54  memory for a page tree of many shared resources: reader.pages
+      #   GHSA-42gh-23hr-vphw  time for many page label ranges: reader.page_labels
+      #   GHSA-62m5-6wh8-28x7  time and memory for a forged /Count: len(reader.pages)
+      #   GHSA-x3rh-gjgm-fmqc  memory for xref streams of many declared entries: any read
+      #   GHSA-vxwm-8m4v-3m2w  memory for a large character map: extract_text
+      #   GHSA-mfr5-77xh-9j7h  a loop cloning a cyclic dictionary: writing, never called
+      #   GHSA-4vqv-7265-gm2w  memory for error messages in strict mode, which is off
       # The exception ends with S3-11b's bump, or on 2027-01-20 (90 days, as DEC-24 limits
       # Trivy's ignores), whichever comes first: after that date this step fails until the
-      # date check and the eleven ignores are removed.
+      # date check and the nineteen ignores are removed.
+      #
+      # A second exception, taken by the maintainer on 2026-12-23 with the same end:
+      #   GHSA-p9cj-vqc4-6qf6  transformers 5.17.0: `transformers serve` lets a client load any
+      #                        model. Nothing here runs that command; the library is called
+      #                        in process. The fix (5.25.0) also moves huggingface-hub to 2.x,
+      #                        langchain-core and sentence-transformers, which the embeddings
+      #                        rest on, so it is a story of its own (STATUS.md's backlog).
+      # And one the policy allows, orjson 3.12.0, with no fixed release (3.13.0 has them too):
+      #   PYSEC-2026-4403 to PYSEC-2026-4406  memory errors and key collisions in orjson. Only
+      #                        langsmith uses it here, to send traces to LangSmith, which
+      #                        nothing turns on. Newer langsmith releases replace orjson.
       - name: Audit
         run: |
           set -o pipefail
           if [[ "$(date -u +%F)" > 2027-01-20 ]]; then
-            echo "The pypdf audit exception expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
+            echo "The audit's pypdf and transformers exceptions expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
             exit 1
           fi
           uv pip freeze --exclude-editable | sed 's/^\(torch==.*\)+cpu$/\1/' > "$RUNNER_TEMP/audit.txt"
@@ -133,7 +186,54 @@ jobs:
             --ignore-vuln GHSA-39mj-jf6j-2qj3 --ignore-vuln GHSA-7mh2-4gg2-979f \
             --ignore-vuln GHSA-cgf9-327m-v77c --ignore-vuln GHSA-f54x-cmq8-qg57 \
             --ignore-vuln GHSA-gmh7-3g9r-mjh5 --ignore-vuln GHSA-jr96-gvgh-j3r4 \
-            --ignore-vuln GHSA-6c7f-9265-g8fw
+            --ignore-vuln GHSA-6c7f-9265-g8fw \
+            --ignore-vuln GHSA-5849-834g-hvw5 --ignore-vuln GHSA-cggf-277g-3q54 \
+            --ignore-vuln GHSA-mfr5-77xh-9j7h --ignore-vuln GHSA-42gh-23hr-vphw \
+            --ignore-vuln GHSA-4vqv-7265-gm2w --ignore-vuln GHSA-62m5-6wh8-28x7 \
+            --ignore-vuln GHSA-x3rh-gjgm-fmqc --ignore-vuln GHSA-vxwm-8m4v-3m2w \
+            --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln GHSA-p9cj-vqc4-6qf6
+
+      # The eval extra (DEC-24, S3-9): what a scoring machine installs for tier 2, ragas and what
+      # it brings, which the step above never sees. Audited from the lock with no install, as
+      # `uv export` writes it for the default groups (torch's CPU variant), with macOS's own
+      # torch line dropped and the +cpu label stripped as above (caveat 12). It carries the
+      # same exceptions, with the same ignores and the same end, and three of its own, the first two
+      # added on 2026-10-27 (S3-9), for advisories with no fixed release (STATUS.md's line):
+      #   PYSEC-2026-2447  diskcache 5.6.3, unsafe unpickling of its cache: it reaches only
+      #                    ragas's own cache folder, on a scoring machine
+      #   PYSEC-2026-3046  ragas 0.4.3, SSRF in the multimodal faithfulness metric, which
+      #                    tier 2's judge does not use
+      #   GHSA-rr9w-vmjp-9cg9  pillow 13.0.0, a crash dividing pixels in ImageMath (added on
+      #                    2026-12-23): ragas brings pillow, and tier 2 reads no image
+      - name: Audit the eval extra
+        run: |
+          set -o pipefail
+          if [[ "$(date -u +%F)" > 2027-01-20 ]]; then
+            echo "The audit's pypdf and transformers exceptions expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
+            exit 1
+          fi
+          uv export --no-dev --extra eval --no-emit-project --no-hashes --frozen \
+            | grep -v "sys_platform == 'darwin'" \
+            | sed 's/^\(torch==[^ ;]*\)+cpu/\1/' > "$RUNNER_TEMP/audit-eval.txt"
+          test -s "$RUNNER_TEMP/audit-eval.txt"
+          uv run --no-sync pip-audit --no-deps --disable-pip --progress-spinner off -r "$RUNNER_TEMP/audit-eval.txt" \
+            --ignore-vuln PYSEC-2026-2447 --ignore-vuln PYSEC-2026-3046 \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
+            --ignore-vuln GHSA-5hx5-vpf9-5wcv --ignore-vuln GHSA-9mx8-4j7g-633p \
+            --ignore-vuln GHSA-qfv9-64jg-mh7p --ignore-vuln GHSA-6vvc-x485-93v7 \
+            --ignore-vuln GHSA-39mj-jf6j-2qj3 --ignore-vuln GHSA-7mh2-4gg2-979f \
+            --ignore-vuln GHSA-cgf9-327m-v77c --ignore-vuln GHSA-f54x-cmq8-qg57 \
+            --ignore-vuln GHSA-gmh7-3g9r-mjh5 --ignore-vuln GHSA-jr96-gvgh-j3r4 \
+            --ignore-vuln GHSA-6c7f-9265-g8fw \
+            --ignore-vuln GHSA-5849-834g-hvw5 --ignore-vuln GHSA-cggf-277g-3q54 \
+            --ignore-vuln GHSA-mfr5-77xh-9j7h --ignore-vuln GHSA-42gh-23hr-vphw \
+            --ignore-vuln GHSA-4vqv-7265-gm2w --ignore-vuln GHSA-62m5-6wh8-28x7 \
+            --ignore-vuln GHSA-x3rh-gjgm-fmqc --ignore-vuln GHSA-vxwm-8m4v-3m2w \
+            --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln GHSA-p9cj-vqc4-6qf6
 
       # Tier 2 of the quality bar (DEC-15, S2-5b): the committed run in eval/runs/ against
       # eval/thresholds.yaml and this checkout. It needs no models, no Ollama and no eval
@@ -160,7 +260,7 @@ jobs:
   # offline, an unreadable index), and the log holds the traceback.
   eval-retrieval:
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20  # a few minutes expected; a stalled download must not run for hours
     env:
       UV_PYTHON_PREFERENCE: only-managed  # the same CPython as the check job
@@ -264,7 +364,7 @@ jobs:
   # image's promtool is byte-identical to the release tarball's (design review 2). No network
   # beyond the pulls.
   deploy-config:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       PROMETHEUS: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
@@ -294,3 +394,142 @@ jobs:
           RAG_GID: "1001"
           RAG_QDRANT_API_KEY: placeholder
         run: docker compose --env-file .env.example --profile observability config -q
+
+  # The image (DEC-24, S3-9): built as compose builds it, run once as compose runs it, then
+  # scanned. No push: nothing is published to a registry.
+  #
+  # The build uses the runner's own Docker daemon and its BuildKit (driver: docker): no builder
+  # image is pulled, so none needs a pin beyond the runner's. GitHub's cache keeps the layers,
+  # which needs the daemon's containerd image store. The actions are pinned to the commits
+  # their tags named on 2026-10-27, each its repository's latest release, over 14 days old,
+  # with no advisory naming it: setup-buildx-action v4.4.1 (2026-09-16), build-push-action
+  # v7.4.0 (2026-09-15).
+  #
+  # The smoke run needs what rag-serve checks before it listens: Qdrant (this job's service, the
+  # image compose runs) and a model server's /api/tags, which a stub on the runner answers, so
+  # no model is pulled. The app runs as compose runs it, under an init, read-only, as a uid the
+  # image never named, with only /tmp and var/ writable.
+  container:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+        ports:
+          - 6333:6333
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver: docker
+
+      # The Dockerfile's own step fails the build unless torch is +cpu, with no nvidia-* package.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          push: false
+          load: true
+          tags: rag-qa:ci
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: CPU torch and the CLI, inside the image
+        run: |
+          docker run --rm --entrypoint python rag-qa:ci -c "import sys, torch; print(torch.__version__); sys.exit(0 if torch.__version__.endswith('+cpu') else 1)"
+          docker run --rm --entrypoint rag-ingest rag-qa:ci --help > /dev/null
+
+      # Liveness answers 200 and Docker's health check reads healthy. Every log line is JSON:
+      # stderr is no terminal, and the model loader's progress bar would print between the
+      # lines (HF_HUB_DISABLE_PROGRESS_BARS), and so would qdrant-client's warning about a key
+      # over HTTP, which is why this keyless Qdrant is sent one. A SIGTERM under the init ends it with 143.
+      - name: Smoke run
+        run: |
+          python3 - <<'EOF' &
+          import json
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          class Tags(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = json.dumps({"models": [{"model": "mistral:latest", "name": "mistral:latest"}]}).encode()
+                  self.send_response(200 if self.path == "/api/tags" else 404)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+          HTTPServer(("127.0.0.1", 11434), Tags).serve_forever()
+          EOF
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:6333/readyz > /dev/null && break; sleep 1; done
+          docker run -d --name smoke --init --network host --read-only --tmpfs /tmp \
+            --tmpfs /app/var:mode=1777 --user 1001:1001 \
+            -e RAG_QDRANT_URL=http://127.0.0.1:6333 -e RAG_QDRANT_COLLECTION=smoke \
+            -e RAG_QDRANT_API_KEY=placeholder \
+            rag-qa:ci --host 127.0.0.1
+          for _ in $(seq 90); do curl -sf http://127.0.0.1:8000/v1/health/live > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8000/v1/health/live
+          echo
+          for _ in $(seq 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f 'health: {{.State.Health.Status}}' smoke
+          test "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy
+          docker logs smoke > "$RUNNER_TEMP/smoke.log" 2>&1
+          jq -e -R 'fromjson? // error("not a JSON line: \(.)")' "$RUNNER_TEMP/smoke.log" > /dev/null
+          docker stop smoke
+          docker inspect -f 'exit: {{.State.ExitCode}}' smoke
+          test "$(docker inspect -f '{{.State.ExitCode}}' smoke)" = 143
+
+      - name: Install Trivy, checked against its sha256
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
+          tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # HIGH and CRITICAL advisories that have a fixed release fail the job, unless
+      # .trivyignore.yaml states why one stands, until its expiry (DEC-24's policy).
+      - name: Scan the image
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --ignorefile .trivyignore.yaml rag-qa:ci
+
+      # Secrets in any file, and misconfigurations in the Dockerfile.
+      - name: Scan the repository
+        run: trivy fs --scanners secret,misconfig --exit-code 1 .
+
+  # Every pinned third-party image, under the same policy, on the weekly run and by hand only
+  # (DEC-24, design review 2): a fixed advisory there means a pin bump, after DEC-24's checks.
+  # Its own ignores are .trivyignore.images.yaml's, each naming its image and dated. This job
+  # gates no merge: a vendor's advisory never blocks a pull request.
+  scan-images:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - qdrant/qdrant:v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+          - ollama/ollama:0.22.1@sha256:3ca37ec2b9cb6341b62554074205c616778fe98abcf9e4fc50361b79a07407ae
+          - caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+          - debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+          - ghcr.io/astral-sh/uv:0.11.8@sha256:3b7b60a81d3c57ef471703e5c83fd4aaa33abcd403596fb22ab07db85ae91347
+          - prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+          - prom/alertmanager:v0.34.2@sha256:39d8bb3966c694a124428a3a88fbcffd40bd069129ecd47c059f8a3f17c55f3b
+          - jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install Trivy, checked against its sha256
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
+          tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Scan the image
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --ignorefile .trivyignore.images.yaml "${{ matrix.image }}"

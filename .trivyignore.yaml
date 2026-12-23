@@ -1,0 +1,96 @@
+# Trivy's ignores for the rag_qa image (DEC-24, S3-9), which CI's container job scans:
+# `trivy image --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml`.
+# The third-party images' are in .trivyignore.images.yaml, never here.
+#
+# The policy: an entry only with a statement of why it stands and an expired_at at most 90
+# days out, after which the advisory fails the job again. Trivy names an advisory by its
+# CVE where it has one, so these are pip-audit's GHSA ids in ci.yml under another name.
+#
+# pypdf 6.19.0, caveat 37's exception (STATUS.md; DEC-24's row), which ends with S3-11b's bump
+# to 7.2.0 or later, or on 2027-01-20. Trivy rates ten of its nineteen advisories HIGH. Each
+# is a denial of service through a hostile PDF in corpus/, which the operator alone fills;
+# nothing uploads into it. The fixed releases extract the corpus differently (7 of the 25
+# golden contexts change), so the bump rides S3-11b's one tier-2 re-run, with
+# CHUNKING_VERSION 2, which removes these with ci.yml's. The maintainer extended the exception
+# to the last seven on 2026-12-23, and took transformers' the same day (ci.yml's Audit step).
+vulnerabilities:
+  - id: CVE-2026-115572  # GHSA-6c7f-9265-g8fw
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Time for many references to one missing object (reader.pages), through a hostile PDF in
+      corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-115580  # GHSA-gmh7-3g9r-mjh5
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Time for wrong upper limits in an xref table (any read), through a hostile PDF in
+      corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-115585  # GHSA-jr96-gvgh-j3r4
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Time for repeated malformed xref streams (any read), through a hostile PDF in corpus/
+      only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119203  # GHSA-5849-834g-hvw5
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      An endless loop at the end of a file with no trailer (any read), through a hostile
+      PDF in corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's
+      re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119204  # GHSA-cggf-277g-3q54
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Memory for a page tree of many shared resources (reader.pages), through a hostile
+      PDF in corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's
+      re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119205  # GHSA-mfr5-77xh-9j7h
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Not reachable: a loop cloning a cyclic dictionary, and the loader clones none.
+      Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119206  # GHSA-42gh-23hr-vphw
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Time for many page label ranges (reader.page_labels), through a hostile PDF in
+      corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119207  # GHSA-4vqv-7265-gm2w
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Not reachable: memory for error messages in strict mode, which the loader leaves
+      off. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119208  # GHSA-62m5-6wh8-28x7
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Time and memory for a forged page count (len(reader.pages)), through a hostile PDF
+      in corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-119209  # GHSA-x3rh-gjgm-fmqc
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Memory for xref streams of many declared entries (any read), through a hostile PDF
+      in corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-145808  # GHSA-p9cj-vqc4-6qf6
+    purls:
+      - pkg:pypi/transformers@5.17.0
+    statement: >-
+      Not reachable: `transformers serve` lets a client load any model, and the image runs
+      rag-serve alone, which calls the library in process, offline. The fixed 5.25.0 also moves
+      huggingface-hub to 2.x, langchain-core and sentence-transformers: a story of its own.
+    expired_at: 2027-01-20

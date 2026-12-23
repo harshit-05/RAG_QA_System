@@ -167,6 +167,16 @@ def test_qdrant_reports_no_usage_to_its_vendor() -> None:
     assert SERVICES["qdrant"]["environment"]["QDRANT__TELEMETRY_DISABLED"] == "true"
 
 
+def test_ci_runs_the_hosted_fallback_s_tests_with_its_extra() -> None:
+    # The suite skips the module without the extra, so its own step is all that runs it. It
+    # comes before the Audit step, which then sees the fallback variant's packages too.
+    steps = yaml.safe_load(CI)["jobs"]["check"]["steps"]
+    runs = {step.get("name"): number for number, step in enumerate(steps)}
+    step = steps[runs["Test the hosted fallback"]]["run"]
+    assert step == "uv run --extra fallback pytest tests/test_fallback_openai.py"
+    assert runs["Test"] < runs["Test the hosted fallback"] < runs["Audit"]
+
+
 def test_the_pulled_model_is_the_one_the_config_answers_with() -> None:
     config = load_config(REAL_CONFIG)
     model = config.component(config.pipeline.query.llm).spec()["model"]
@@ -198,8 +208,59 @@ def test_every_image_is_pinned_by_digest_and_alike_wherever_it_is_named() -> Non
 
 def test_no_image_in_compose_or_ci_is_named_by_tag_alone() -> None:
     for text in (COMPOSE_TEXT, CI):
-        for value in re.findall(r"^\s*image:\s*(\S+)", code(text), flags=re.MULTILINE):
+        for value in re.findall(r"^[ \t]*image:[ \t]*(\S+)", code(text), flags=re.MULTILINE):
             assert value == "rag-qa:local" or PINNED.fullmatch(value), value
+
+
+def test_the_weekly_scan_covers_every_image_the_stack_and_its_build_use() -> None:
+    # DEC-24, design review 2: every pinned third-party image is scanned weekly. A new image in
+    # compose or a new base in the Dockerfile that the matrix missed would go unscanned.
+    matrix = yaml.safe_load(CI)["jobs"]["scan-images"]["strategy"]["matrix"]["image"]
+    assert all(PINNED.fullmatch(image) for image in matrix), matrix
+    used = {s["image"] for s in SERVICES.values() if "build" not in s}
+    used |= set(re.findall(r"^ARG \w+_IMAGE=(\S+)$", DOCKERFILE, flags=re.MULTILINE))
+    assert set(matrix) == used
+
+
+def ignores(name: str) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = yaml.safe_load((REPO_ROOT / name).read_text())[
+        "vulnerabilities"
+    ]
+    return entries
+
+
+def test_every_trivy_ignore_states_its_reason_and_expires() -> None:
+    # DEC-24's policy: a statement, and an expired_at at most 90 days out. The weekly scan's
+    # ignores each name their image's binary or package, so none hides a finding elsewhere.
+    for name in (".trivyignore.yaml", ".trivyignore.images.yaml"):
+        for entry in ignores(name):
+            assert entry["statement"].strip(), entry["id"]
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(entry["expired_at"])), entry["id"]
+            assert entry.get("paths") or entry.get("purls"), entry["id"]
+
+
+def test_the_image_s_ignores_are_the_two_audit_exceptions_and_end_with_them() -> None:
+    # Caveat 37: pypdf's exception and transformers', in pip-audit's steps and Trivy's alike,
+    # ending on one date. Trivy names an advisory by its CVE and pip-audit's steps by its GHSA
+    # id, which the entry's comment gives: each must be in both steps, so neither drifts.
+    (end,) = set(re.findall(r"> (\d{4}-\d{2}-\d{2}) \]\]; then", CI))
+    allowed = (["pkg:pypi/pypdf@6.19.0"], ["pkg:pypi/transformers@5.17.0"])
+    text = (REPO_ROOT / ".trivyignore.yaml").read_text()
+    advisories = dict(re.findall(r"id: (CVE-[\d-]+)  # (GHSA-[\w-]+)$", text, flags=re.MULTILINE))
+    for entry in ignores(".trivyignore.yaml"):
+        assert entry["purls"] in allowed
+        assert str(entry["expired_at"]) == end
+        assert code(CI).count(f"--ignore-vuln {advisories[entry['id']]}") == 2, entry["id"]
+
+
+def test_the_eval_audit_carries_the_main_audit_s_ignores_and_three_of_its_own() -> None:
+    steps = {step.get("name"): step for step in yaml.safe_load(CI)["jobs"]["check"]["steps"]}
+    main = set(re.findall(r"--ignore-vuln (\S+)", steps["Audit"]["run"]))
+    extra = set(re.findall(r"--ignore-vuln (\S+)", steps["Audit the eval extra"]["run"]))
+    assert len(main) == 24  # pypdf's nineteen, transformers' one and orjson's four
+    # diskcache's, ragas's and pillow's, with no fixed release (DEC-24).
+    assert extra - main == {"PYSEC-2026-2447", "PYSEC-2026-3046", "GHSA-rr9w-vmjp-9cg9"}
+    assert main <= extra
 
 
 def test_the_image_installs_cpu_torch_runs_offline_and_as_no_root() -> None:
