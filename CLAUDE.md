@@ -90,7 +90,8 @@ prototype to production via a spec-driven story loop.
   It needs `uv sync --extra fallback`, which a plain `uv sync` removes again, and its key in
   `RAG_FALLBACK_API_KEY`, read from the environment only (a shell may load a gitignored
   `.env` with `set -a; . ./.env; set +a`). Never write the key to a file, never print it.
-  Without the extra, as in CI, `tests/test_fallback_openai.py` is skipped.
+  Without the extra, `tests/test_fallback_openai.py` is skipped; CI runs it in a step of its
+  own, `uv run --extra fallback pytest tests/test_fallback_openai.py` (S3-9).
 
 - Commands: `rag-ingest`, `rag-query`, `rag-serve` (the HTTP API), `rag-keys` (its API
   keys, in `var/api-keys.json`, since S3-8) and `rag-eval`
@@ -117,14 +118,20 @@ prototype to production via a spec-driven story loop.
   `compose.yaml`, `qdrant/qdrant:v1.19.2-unprivileged` pinned by digest, on
   127.0.0.1:6333 with its data in the `qdrant-storage` volume. Start it with
   `docker compose up -d qdrant` before any `rag-ingest`, `rag-query`, `rag-serve` or
-  `rag-eval retrieval|generate`: each exits 2 without it. The alias is `rag_qa`;
+  `rag-eval retrieval|generate`: each exits 2 without it. Since S3-9 every compose command
+  needs `.env` with `RAG_UID`, `RAG_GID` and `RAG_QDRANT_API_KEY`, and a Qdrant container
+  created from it requires that key, so load `.env` before host commands
+  (`set -a; . ./.env; set +a`). This host's container predates that, keyless until recreated.
+  The full stack (app, Ollama, Caddy) is README's "Deployment"; a drill of it runs as a
+  compose project of its own (`-p <name>`), never over the live volume. The alias is `rag_qa`;
   a scratch index is `RAG_QDRANT_COLLECTION=<name>`, and `RAG_VECTOR_STORE_PATH` is
   refused (caveat 9). The writer lock is `var/ingest.lock`, and it excludes only writers
   sharing this `var/`: another checkout on this host (a fresh-clone e2e) gets
   `RAG_QDRANT_COLLECTION=<name>` of its own, or the two can delete each other's new
-  generation (caveat 36). The unit suite needs no server;
-  `RAG_TEST_QDRANT_URL=http://127.0.0.1:6333 uv run pytest -m qdrant_server` runs the
-  server tests. v0.3's `vectorstore/` folder is no longer read.
+  generation (caveat 36). The unit suite needs no server; the server tests run against a
+  throwaway Qdrant, never the live one (README, "Development"; caveat 43):
+  `RAG_TEST_QDRANT_URL=http://127.0.0.1:16333 uv run pytest -m qdrant_server`. v0.3's
+  `vectorstore/` folder is no longer read.
 
 - Docker 29.9.0 installed (re-checked 2026-10-16). `gh` 2.101.0, authenticated as
   `harshit-05`; the token needs the `workflow` scope to push changes to

@@ -1,0 +1,864 @@
+# Trivy's ignores for the pinned third-party images (DEC-24, S3-9), which CI's weekly
+# scan-images job scans. Never used for the rag_qa image (.trivyignore.yaml).
+#
+# Each entry names its image's binary (paths) or package (purls), so it hides nothing in
+# another image, and states whether the stack can reach it. Every one expires on 2027-01-20,
+# about a month out: no story ends these, and an ignore also hides the day a vendor ships a
+# fixed image. When the weekly run turns red on an expiry, look for a fixed release or a
+# rebuild of the same tag under a new digest. Then bump the pin after DEC-24's checks (the
+# 14-day age rule, provenance or a second registry), or extend the entry with its reason.
+# A finding not listed here turns the run red at once.
+#
+# First written on 2026-10-27 (S3-9; the maintainer's call at its implementation, after the
+# plan), to expire on 2026-12-01. It did, before S3-9 merged. On 2026-12-23 Caddy, Prometheus,
+# Alertmanager, Jaeger and Debian were bumped, and every entry rewritten from a new scan.
+
+vulnerabilities:
+  # ---- caddy:2.11.9, the one image that faces the network ----------------------------------
+  # v2.11.9 (2026-11-05) is the latest release, built with Go 1.27.3 and golang.org/x/net 0.60.0.
+  # It fixed the two advisories reachable in 2.11.7, the HTTP/2 SETTINGS flood (CVE-2026-78669)
+  # and the untrusted eMudhra intermediates (CVE-2026-111943). Read against its source, and
+  # CertMagic v0.25.6's.
+  - id: CVE-2026-97044
+    paths:
+      - "usr/bin/caddy"
+    statement: >-
+      REACHABLE, no fix available. CertMagic converts the server name in every TLS
+      ClientHello to Punycode before it looks for a certificate (getNameFromClientHello),
+      and the conversion set no limit on a label's length: any client that reaches 443 can
+      cost Caddy CPU with a long, invalid name, a denial of service before any request or
+      key is seen. The Caddyfile has no setting that avoids it. The fix is a Caddy built
+      with golang.org/x/net 0.64.0 or later.
+    expired_at: 2027-01-20
+  - id: CVE-2026-97048
+    paths:
+      - "usr/bin/caddy"
+    statement: &caddy-forms >-
+      Not reachable from a client: Caddy parses no form or multipart body, and the one media
+      type it parses while proxying is the Content-Type of the app's own answers
+      (reverseproxy/streaming.go). The other call is in its admin API, on the container's
+      own loopback.
+    expired_at: 2027-01-20
+  - id: CVE-2026-97049
+    paths:
+      - "usr/bin/caddy"
+    statement: *caddy-forms
+    expired_at: 2027-01-20
+  - id: CVE-2026-97050
+    paths:
+      - "usr/bin/caddy"
+    statement: >-
+      Not reachable from a client: Caddy decodes JSON for its admin API, on the container's
+      own loopback, and from the ACME CA when RAG_SITE_ADDRESS is a public name; never from
+      a request it proxies.
+    expired_at: 2027-01-20
+  - id: CVE-2026-97053
+    paths:
+      - "usr/bin/caddy"
+    statement: >-
+      Not reachable: the leak is to an https:// proxy that a Go client is configured to use,
+      and the stack sets none (no HTTPS_PROXY in compose, no forward proxy in the
+      Caddyfile).
+    expired_at: 2027-01-20
+  - id: CVE-2026-116591
+    paths:
+      - "usr/bin/caddy"
+    statement: &caddy-unused >-
+      Not reachable: the flaws are in decoding zstd and in parsing HTML, and Caddy's own
+      code calls neither decoder. Its encode directive only compresses, and the Caddyfile
+      does not use it.
+    expired_at: 2027-01-20
+  - id: CVE-2026-78661
+    paths:
+      - "usr/bin/caddy"
+    statement: *caddy-unused
+    expired_at: 2027-01-20
+  - id: CVE-2026-107494
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.9-r0?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/libssl3@3.5.9-r0?arch=x86_64&distro=3.24.4"
+    statement: &caddy-alpine >-
+      Not reachable: Alpine's OpenSSL and BusyBox. Caddy is a static Go binary with its own
+      TLS, and the stack runs nothing else in this container (no shell, no health check). A
+      rebuild of caddy:2.11.9 on a newer Alpine fixes them under a new digest.
+    expired_at: 2027-01-20
+  - id: CVE-2026-124709
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.9-r0?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/libssl3@3.5.9-r0?arch=x86_64&distro=3.24.4"
+    statement: *caddy-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-124747
+    purls:
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.4"
+    statement: *caddy-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-140044
+    purls:
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.4"
+    statement: *caddy-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-38754
+    purls:
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.4"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.4"
+    statement: *caddy-alpine
+    expired_at: 2027-01-20
+
+  # ---- qdrant/qdrant:v1.19.2-unprivileged -------------------------------------------------
+  # v1.20.x is a new minor version of the server that holds the index, so it is a story of its own
+  # (STATUS.md's backlog), and v1.20.3 still carries most of these. v1.19.2 is the last 1.19.
+  - id: CVE-2026-103111
+    purls:
+      - "pkg:deb/debian/libpcre2-8-0@10.46-1~deb13u2?arch=amd64&distro=debian-13.7"
+    statement: >-
+      Not reachable: Qdrant's binary does not link PCRE2 (ldd); the image's grep does, and
+      the stack runs grep only in Qdrant's health check, with a fixed pattern over Qdrant's
+      own /readyz answer.
+    expired_at: 2027-01-20
+  - id: CVE-2026-107494
+    purls:
+      - "pkg:deb/debian/libssl3t64@3.5.7-1~deb13u3?arch=amd64&distro=debian-13.7"
+      - "pkg:deb/debian/openssl-provider-legacy@3.5.7-1~deb13u3?arch=amd64&distro=debian-13.7"
+      - "pkg:deb/debian/openssl@3.5.7-1~deb13u3?arch=amd64&distro=debian-13.7"
+    statement: &qdrant-debian >-
+      Not reachable: Qdrant's binary links none of OpenSSL, zstd or zlib (ldd), and the
+      stack never runs apt or the account tools. The glibc flaw needs a setuid program and a
+      local user, and nobody logs in to this container, which runs as an unprivileged user.
+    expired_at: 2027-01-20
+  - id: CVE-2026-109518
+    purls:
+      - "pkg:deb/debian/apt@3.0.3?arch=amd64&distro=debian-13.7"
+      - "pkg:deb/debian/libapt-pkg7.0@3.0.3?arch=amd64&distro=debian-13.7"
+    statement: *qdrant-debian
+    expired_at: 2027-01-20
+  - id: CVE-2026-124709
+    purls:
+      - "pkg:deb/debian/libssl3t64@3.5.7-1~deb13u3?arch=amd64&distro=debian-13.7"
+      - "pkg:deb/debian/openssl-provider-legacy@3.5.7-1~deb13u3?arch=amd64&distro=debian-13.7"
+      - "pkg:deb/debian/openssl@3.5.7-1~deb13u3?arch=amd64&distro=debian-13.7"
+    statement: *qdrant-debian
+    expired_at: 2027-01-20
+  - id: CVE-2026-124851
+    purls:
+      - "pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1?arch=amd64&distro=debian-13.7"
+    statement: *qdrant-debian
+    expired_at: 2027-01-20
+  - id: CVE-2026-136270
+    purls:
+      - "pkg:deb/debian/libc-bin@2.41-12%2Bdeb13u4?arch=amd64&distro=debian-13.7"
+      - "pkg:deb/debian/libc6@2.41-12%2Bdeb13u4?arch=amd64&distro=debian-13.7"
+    statement: *qdrant-debian
+    expired_at: 2027-01-20
+  - id: CVE-2026-150246
+    purls:
+      - "pkg:deb/debian/login.defs@4.17.4-2?arch=all&distro=debian-13.7&epoch=1"
+      - "pkg:deb/debian/passwd@4.17.4-2?arch=amd64&distro=debian-13.7&epoch=1"
+    statement: *qdrant-debian
+    expired_at: 2027-01-20
+  - id: CVE-2026-85091
+    purls:
+      - "pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1%2Bb1?arch=amd64&distro=debian-13.7&epoch=1"
+    statement: *qdrant-debian
+    expired_at: 2027-01-20
+  - id: CVE-2026-102276
+    purls:
+      - "pkg:npm/brace-expansion@1.1.18"
+    statement: &qdrant-ui >-
+      Not served: the web UI's bundle carries these Node packages, and compose sets
+      QDRANT__SERVICE__ENABLE_STATIC_CONTENT=false, so Qdrant serves none of it. The image
+      holds no Node to run them with.
+    expired_at: 2027-01-20
+  - id: CVE-2026-102278
+    purls:
+      - "pkg:npm/brace-expansion@1.1.18"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-104848
+    purls:
+      - "pkg:npm/tinypool@1.1.1"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-104849
+    purls:
+      - "pkg:npm/tinypool@1.1.1"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-109383
+    purls:
+      - "pkg:npm/undici@6.29.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-109869
+    purls:
+      - "pkg:npm/undici@6.29.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-111755
+    purls:
+      - "pkg:npm/follow-redirects@1.16.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-111756
+    purls:
+      - "pkg:npm/follow-redirects@1.16.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-112942
+    purls:
+      - "pkg:npm/vite@6.4.3"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-116689
+    purls:
+      - "pkg:npm/follow-redirects@1.16.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-133245
+    purls:
+      - "pkg:npm/parse5@7.3.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-137197
+    purls:
+      - "pkg:npm/cross-spawn@7.0.6"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-137198
+    purls:
+      - "pkg:npm/cross-spawn@7.0.6"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-137199
+    purls:
+      - "pkg:npm/cross-spawn@7.0.6"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-139995
+    purls:
+      - "pkg:npm/react-router@8.3.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-139996
+    purls:
+      - "pkg:npm/react-router@8.3.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-139998
+    purls:
+      - "pkg:npm/react-router@8.3.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140009
+    purls:
+      - "pkg:npm/ws@8.21.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140097
+    purls:
+      - "pkg:npm/vite@6.4.3"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140118
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140119
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140229
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140230
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140231
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140234
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140235
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140236
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140238
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140239
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140240
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140241
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140242
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140244
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140245
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140246
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140247
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140248
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140249
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140250
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140251
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-140252
+    purls:
+      - "pkg:npm/tar@7.5.22"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-87018
+    purls:
+      - "pkg:npm/undici@6.29.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-93749
+    purls:
+      - "pkg:npm/source-map-js@1.2.1"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+  - id: CVE-2026-139876
+    purls:
+      - "pkg:npm/axios@1.20.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
+
+  # ---- ollama/ollama:0.22.1 -----------------------------------------------------------------
+  # The version on the maintainer's host, which the committed answers were generated with (tier 2).
+  # A newer one can change the answers, so the bump is a story of its own (STATUS.md's backlog).
+  - id: CVE-2026-109518
+    purls:
+      - "pkg:deb/ubuntu/apt@2.8.3?arch=amd64&distro=ubuntu-24.04"
+      - "pkg:deb/ubuntu/libapt-pkg6.0t64@2.8.3?arch=amd64&distro=ubuntu-24.04"
+    statement: &ollama-ubuntu >-
+      Not reachable: Ubuntu packages the stack never runs in this container (apt, the
+      account tools, the openssl command), and a glibc flaw that needs a setuid program and
+      a local user.
+    expired_at: 2027-01-20
+  - id: CVE-2026-136270
+    purls:
+      - "pkg:deb/ubuntu/libc-bin@2.39-0ubuntu8.7?arch=amd64&distro=ubuntu-24.04"
+      - "pkg:deb/ubuntu/libc6@2.39-0ubuntu8.7?arch=amd64&distro=ubuntu-24.04"
+    statement: *ollama-ubuntu
+    expired_at: 2027-01-20
+  - id: CVE-2026-150246
+    purls:
+      - "pkg:deb/ubuntu/login@4.13%2Bdfsg1-4ubuntu3.2?arch=amd64&distro=ubuntu-24.04&epoch=1"
+      - "pkg:deb/ubuntu/passwd@4.13%2Bdfsg1-4ubuntu3.2?arch=amd64&distro=ubuntu-24.04&epoch=1"
+    statement: *ollama-ubuntu
+    expired_at: 2027-01-20
+  - id: CVE-2026-45447
+    purls:
+      - "pkg:deb/ubuntu/libssl3t64@3.0.13-0ubuntu3.9?arch=amd64&distro=ubuntu-24.04"
+      - "pkg:deb/ubuntu/openssl@3.0.13-0ubuntu3.9?arch=amd64&distro=ubuntu-24.04"
+    statement: *ollama-ubuntu
+    expired_at: 2027-01-20
+  - id: CVE-2026-84782
+    purls:
+      - "pkg:deb/ubuntu/libssl3t64@3.0.13-0ubuntu3.9?arch=amd64&distro=ubuntu-24.04"
+      - "pkg:deb/ubuntu/openssl@3.0.13-0ubuntu3.9?arch=amd64&distro=ubuntu-24.04"
+    statement: *ollama-ubuntu
+    expired_at: 2027-01-20
+  - id: CVE-2025-22874
+    paths:
+      - "usr/bin/ollama"
+    statement: &ollama-binary >-
+      Reachable from the stack's own containers only: compose publishes no port for Ollama,
+      and its one client is the app, which sends it a question and retrieved chunks over
+      plain HTTP. Many of these are in packages it does not serve with (ssh, sumdb,
+      html/template). The exception is ollama-pull, which downloads the model once from
+      registry.ollama.ai over TLS: the certificate flaws there need an attacker on that
+      path. A release built with Go 1.27.5 or later fixes them.
+    expired_at: 2027-01-20
+  - id: CVE-2025-61726
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2025-61729
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2025-68121
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-111943
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-116591
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-25679
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-25681
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-27136
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-27145
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-32280
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-32281
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-32283
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-32285
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-33811
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-33814
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-33818
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39820
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39821
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39822
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39828
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39829
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39830
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39831
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39832
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39835
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-39836
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-42499
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-42504
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-42508
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-46595
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-46597
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-46600
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-46603
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56851
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56852
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56853
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56854
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56858
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56859
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56860
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56862
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56864
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-56865
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-63209
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-78661
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-78667
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-78669
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-97031
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-97044
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-97048
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-97049
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+  - id: CVE-2026-97053
+    paths:
+      - "usr/bin/ollama"
+    statement: *ollama-binary
+    expired_at: 2027-01-20
+
+  # ---- the observability profile: prom/prometheus:v3.15.1, prom/alertmanager:v0.34.2,
+  # jaegertracing/jaeger:2.23.0. Newer Prometheus and Alertmanager releases that fix more were
+  # under 14 days old, or a new minor version, on 2026-12-23.
+  - id: CVE-2026-116591
+    paths:
+      - "bin/alertmanager"
+      - "bin/amtool"
+      - "bin/prometheus"
+      - "bin/promtool"
+    statement: &observability >-
+      Reachable from this host and the stack's own containers only: the observability
+      profile is off by default, its UIs are published on 127.0.0.1, and its other ports
+      (Jaeger's OTLP, which decodes zstd, and Alertmanager's cluster port) are on the
+      stack's network alone. They are denials of service of a viewer, not of the app.
+      promtool and amtool run in CI over this repository's files. Releases built with Go
+      1.27.5 and golang.org/x/net 0.64.0 fix most of them.
+    expired_at: 2027-01-20
+  - id: CVE-2026-78661
+    paths:
+      - "bin/alertmanager"
+      - "bin/amtool"
+      - "bin/prometheus"
+      - "bin/promtool"
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: CVE-2026-97044
+    paths:
+      - "bin/alertmanager"
+      - "bin/amtool"
+      - "bin/prometheus"
+      - "bin/promtool"
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: CVE-2026-97048
+    paths:
+      - "bin/alertmanager"
+      - "bin/amtool"
+      - "bin/prometheus"
+      - "bin/promtool"
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: CVE-2026-97049
+    paths:
+      - "bin/alertmanager"
+      - "bin/amtool"
+      - "bin/prometheus"
+      - "bin/promtool"
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: CVE-2026-97050
+    paths:
+      - "bin/prometheus"
+      - "bin/promtool"
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: CVE-2026-97053
+    paths:
+      - "bin/alertmanager"
+      - "bin/amtool"
+      - "bin/prometheus"
+      - "bin/promtool"
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: GHSA-vf52-ppm4-c35w
+    paths:
+      - "cmd/jaeger/jaeger-linux"
+    statement: *observability
+    expired_at: 2027-01-20
+  - id: CVE-2026-107494
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.8-r0?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/libssl3@3.5.8-r0?arch=x86_64&distro=3.24.2"
+    statement: &jaeger-alpine >-
+      Not reachable: Alpine packages in Jaeger's image. Jaeger is a static Go binary, and
+      the stack runs nothing else in that container.
+    expired_at: 2027-01-20
+  - id: CVE-2026-107891
+    purls:
+      - "pkg:apk/alpine/musl-utils@1.2.6-r2?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/musl@1.2.6-r2?arch=x86_64&distro=3.24.2"
+    statement: *jaeger-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-124709
+    purls:
+      - "pkg:apk/alpine/libcrypto3@3.5.8-r0?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/libssl3@3.5.8-r0?arch=x86_64&distro=3.24.2"
+    statement: *jaeger-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-124747
+    purls:
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.2"
+    statement: *jaeger-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-140044
+    purls:
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.2"
+    statement: *jaeger-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-38754
+    purls:
+      - "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.2"
+      - "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.2"
+    statement: *jaeger-alpine
+    expired_at: 2027-01-20
+  - id: CVE-2026-85091
+    purls:
+      - "pkg:apk/alpine/zlib@1.3.2-r0?arch=x86_64&distro=3.24.2"
+    statement: *jaeger-alpine
+    expired_at: 2027-01-20
+
+  # ---- ghcr.io/astral-sh/uv:0.11.8: the build stage alone -------------------------------------
+  - id: CVE-2026-115905
+    paths:
+      - "uv"
+      - "uvx"
+    statement: &uv-build >-
+      Build stage only: the Dockerfile copies uv into its build stage to install the locked
+      environment, and the runtime image holds no uv. uv talks to PyPI, PyTorch's index and
+      GitHub's python-build-standalone releases alone, over verified TLS, and checks each
+      file against uv.lock's hashes or its own checksums, so a hostile archive (the zip
+      crate) must first match one. uv 0.13.13 fixes all of these; it moves the project's own
+      uv with it (CLAUDE.md, ci.yml), so it is a change of its own (STATUS.md's backlog).
+    expired_at: 2027-01-20
+  - id: CVE-2026-115907
+    paths:
+      - "uv"
+      - "uvx"
+    statement: *uv-build
+    expired_at: 2027-01-20
+  - id: CVE-2026-115908
+    paths:
+      - "uv"
+      - "uvx"
+    statement: *uv-build
+    expired_at: 2027-01-20
+  - id: CVE-2026-115909
+    paths:
+      - "uv"
+      - "uvx"
+    statement: *uv-build
+    expired_at: 2027-01-20
+  - id: GHSA-4w2j-m93h-cj5j
+    paths:
+      - "uv"
+      - "uvx"
+    statement: *uv-build
+    expired_at: 2027-01-20
+  - id: GHSA-82j2-j2ch-gfr8
+    paths:
+      - "uv"
+      - "uvx"
+    statement: *uv-build
+    expired_at: 2027-01-20

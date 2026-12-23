@@ -20,6 +20,9 @@ ours and the libraries', comes out alike:
   request stays out. pypdf at ERROR for the whole process: a corrupt PDF's own warnings
   never print ahead of the clean error the run reports for it (S2-8), the API's ingest jobs'
   included (S3-7).
+- **Python's warnings are records too**, from the ``py.warnings`` logger. Printed as they
+  come, they are plain text between the JSON lines: qdrant-client warns at every connect
+  that its key travels over HTTP, as it does inside the compose stack (S3-9's drill).
 - **Tracebacks are plain text** in every format. structlog's dictionary form and its console
   renderer (rich's, when rich is installed) record every frame's local variables by default,
   which could put a question or a key into the log.
@@ -182,6 +185,7 @@ def configure_logging(*, detailed: bool = False, level: int = logging.INFO) -> F
         logging.getLogger(name).setLevel(level)
     for name in QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.ERROR)
+    logging.captureWarnings(True)
     _format = chosen
     return chosen
 
@@ -193,9 +197,10 @@ def current_format() -> Format | None:
 
 
 def reset_logging() -> None:
-    """Undo :func:`configure_logging`: its handler and its levels. For the tests, whose
-    session runs many commands in one process."""
+    """Undo :func:`configure_logging`: its handler, its levels and its hold on Python's
+    warnings. For the tests, whose session runs many commands in one process."""
     global _format
+    logging.captureWarnings(False)
     root = logging.getLogger()
     for handler in [h for h in root.handlers if getattr(h, _MARK, False)]:
         root.removeHandler(handler)

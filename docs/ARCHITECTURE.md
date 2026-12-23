@@ -2062,7 +2062,7 @@ NFR-4 and the whole of Â§2.4.
 | NFR-2, time to first token | 2 s is out of reach on CPU (ADR-016) | revised by DEC-27; S3-7 measures (a), and missed it; S3-11's stage 2 takes its levers; S3-11 and S3-11b report (b) | (a) the `sources` p95 over the golden questions, model idle; (b) the TTFT p95 here and on a T4 |
 | NFR-3, ingestion throughput | undocumented | S3-7: `rag-ingest` reports it | a `--rebuild` into a scratch collection; README's table |
 | NFR-4, incremental upsert | embedding is incremental (S2-6), but FAISS rewrites the index whole | S3-2: unchanged points copied, the changed documents' chunks upserted | a second `rag-ingest` embeds nothing; a one-file change embeds that file only |
-| NFR-5, a stateless query tier | jobs in memory, the index in process | S3-8: job records in SQLite, the alias resolved per request; S3-9: two replicas behind Caddy | S3-8's two-instance test; `--scale app=2` |
+| NFR-5, a stateless query tier | jobs in memory, the index in process | S3-8: job records in SQLite, the alias resolved per request; S3-9: two replicas behind Caddy | S3-8's two-instance test; `RAG_APP_REPLICAS=2` |
 | NFR-6, timeouts, retries, breakers | none | S3-6 | Ollama stopped: exit 2 within seconds, or a 503 with `Retry-After` before the first byte; the fallback answering when one is configured |
 | NFR-10, logs and GenAI spans | log lines and `ttft_ms` only | S3-7 (logs, metrics), S3-7b (traces, alerts) | JSON log lines and the scrape (S3-7); an answer's and an ingest's traces in Jaeger, and `promtool test rules` (S3-7b) |
 | Â§7.1, a declared maximum file size | none | S3-4: `max_file_mb: 50` in `config.yaml` | a scratch file over the limit skipped and reported |
@@ -2482,6 +2482,24 @@ _As built in S3-6 (2026-10-22), from its approved plan (the story's "Plan", D1â€
   (found in S3-6). The retrieval deadline is the store's `deadline_s: 15` (D6), and a search
   inside it asks for what is left as its own timeout, which qdrant-client 1.19.1 also
   bounds the HTTP request by.
+  _S3-9 (2026-10-27): the deadline is now a hard bound._ The alias read, `get_collection(s)`
+  and `info` take no per-call timeout, so each of their attempts ran the client's whole
+  `timeout_s`: 20.2 s under `deadline_s: 15`, against a Qdrant that takes the request and
+  never answers (S3-6's first review). A middleware on the REST client
+  (`vectorstore.within_deadline`) sets each request's httpx timeout inside a deadline to
+  what is left, never under 1 s (`REQUEST_FLOOR_S`, the search's own floor, so a healthy
+  read late in a slow retrieval still succeeds) nor over `timeout_s`. A retrieval ends
+  within `deadline_s` + 1 s. Outside a deadline, the start-up check among them, nothing
+  changes. _S3-9's drill (2026-12-23):_ the API reads the alias before the retrieval, so a
+  question against a paused Qdrant still took 30.8 s. That read, and the reopen after a
+  switch, now have a `deadline_s` each (`Serving.refresh`), and a read that failed is not
+  made again under the reopen lock. _S3-9's first review (2026-12-23):_ httpx's timeouts are per
+  phase, and the read's starts again with each piece received, so a slow connection or an
+  answer sent a byte at a time still ran past the bound. The middleware now sets one end for
+  the whole request, and a network backend under httpx's pools (`vectorstore._BoundedBackend`)
+  holds each socket operation to it, a host's addresses sharing what is left. A host name's
+  lookup takes no timeout and stays outside. The alias read's budget starts in its worker
+  thread, as the reopen's starts under its lock: a wait for a thread is not Qdrant's.
 - **Ollama's timeouts** are `client_kwargs.timeout: {connect: 5, read: 600, write: 30,
   pool: 30}`. A mapping of the four phases becomes httpx's `Timeout`, or openai's for a
   `langchain_openai` model, and the schema checks it at load (D7).
@@ -2931,6 +2949,19 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
     llms' `base_url` (a runtime key) and the store's `url`.
   - Nothing is loaded without being named. An overlay nobody named could change a hashed
     input without saying so.
+- **As built in S3-9** (2026-12-23), where it differs from the design above; the story's "Deviation
+  from plan" has the reasons:
+  - `.dockerignore` is an allowlist; the app gets an `environment:` allowlist, never `.env` whole;
+    the uid is `RAG_UID:RAG_GID`; the edge limit is `64KiB`; no `tls internal`, no `flush_interval`.
+  - Caddy discovers the replicas (`dynamic a`) and runs no health check of its own: version 2.11
+    has none for dynamic upstreams. Liveness is the image's `HEALTHCHECK`.
+  - Caddy answers 404 for `/v1/health*` and passes `/v1/health/live` alone: readiness needs no key
+    (DEC-23) and says too much for the network. A wildcard, since the app also answers
+    `/v1/health%0a`. Its ports are on 127.0.0.1 until `RAG_BIND_ADDRESS` is set.
+  - `config.yaml` is mounted read-only over the image's copy.
+  - TLS clients in the image trust certifi's bundle (`SSL_CERT_FILE`): the base has no CA store.
+  - Qdrant serves no web UI and reports no usage; every service's log is capped.
+  - The replica count is `RAG_APP_REPLICAS` in `.env`, not `--scale`, which the next `up` drops.
 - **CI.** Every change to `ci.yml` needs gh's `workflow` scope (caveat 13).
   - **The `container` job:** buildx (`docker/setup-buildx-action` v4.4.1 and
     `docker/build-push-action` v7.4.0, by SHA, with GitHub's cache), no push; a smoke run;
@@ -2977,6 +3008,14 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
 
     A later pin of the same immutable tag that shows another digest is investigated, not
     accepted.
+
+    _As pinned by S3-9 (2026-12-23):_ `caddy:2.11.9` (`ba5419d5â€¦`, Docker's provenance,
+    caddy-docker `d322e668`), `prom/prometheus:v3.15.1` (`fa330227â€¦`), `prom/alertmanager:v0.34.2`
+    (`39d8bb39â€¦`) and `jaegertracing/jaeger:2.23.0` (`38238299â€¦`), each the same on Quay; and
+    `debian:trixie-slim` of 2026-12-18 (`faa19aadâ€¦`), whose amd64 manifest is the one committed in
+    docker-debian-artifacts `487d9833`, which official-images names. The other three are the table's.
+    A Docker Official Image's tag is rebuilt for base updates (`caddy:2.11.7` was, on 2026-10-21), so
+    for those the tag pins the source, not the digest: a new digest is traced to the same commit.
   - **The `deploy-config` job:** `promtool test rules`, `promtool check config` and
     `docker compose config -q`, with promtool from the Prometheus image pinned above. S3-7b
     built it with promtool's two and `amtool check-config`, from the Alertmanager image pinned
@@ -2984,6 +3023,8 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
   - **The audit policy** (a backlog line, decided here):
     - `pip-audit --ignore-vuln ID` only for an advisory with no fixed release, with a
       reason and a date beside it in `ci.yml`, and a line in STATUS.md;
+      _A second exception, 2026-12-23 (S3-9): transformers' GHSA-p9cj-vqc4-6qf6, in a server
+      command nothing here runs; pypdf's are nineteen by then._
       _One exception, taken by the maintainer on 2026-10-22 (S3-5; STATUS.md caveat 37):_
       five pypdf 6.19.0 advisories with fixed releases are ignored, because those releases
       extract the corpus differently and change 7 of the 25 golden contexts. The bump rides

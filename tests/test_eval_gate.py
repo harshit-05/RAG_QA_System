@@ -44,7 +44,7 @@ from rag_qa.evaluation.gate import (
     too_many_unscored,
     write_run,
 )
-from rag_qa.settings import ENV_DATA_PATH, ENV_QDRANT_PREFIX, ENV_STATE_PATH
+from rag_qa.settings import ENV_CONFIG_OVERLAY, ENV_DATA_PATH, ENV_QDRANT_PREFIX, ENV_STATE_PATH
 
 GOLDEN: list[dict[str, Any]] = [
     {
@@ -245,6 +245,20 @@ def move_corpus(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(f"{ENV_QDRANT_PREFIX}COLLECTION", "elsewhere")
 
 
+def overlay(merged: dict[str, Any] | Path) -> Change:
+    """An overlay named in the environment (S3-9): a committed file, or one written for the
+    test. The fingerprint is taken from the merged config, so an overlay that edits a hashed
+    key moves its part as an edit of the config file does."""
+
+    def change(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        path = merged if isinstance(merged, Path) else w.root / "overlay.yaml"
+        if not isinstance(merged, Path):
+            path.write_text(yaml.safe_dump(merged))
+        monkeypatch.setenv(ENV_CONFIG_OVERLAY, str(path))
+
+    return change
+
+
 def first(edit: Callable[[dict[str, Any]], None]) -> Change:
     return golden_edit(lambda g: edit(g[0]))
 
@@ -269,6 +283,11 @@ def one_word(prompt: dict[str, Any]) -> None:
 MOVES: list[Any] = [
     # query
     pytest.param(setter(llm, "temperature", 0.2), "query", id="llm setting"),
+    pytest.param(
+        overlay({"components": {"llms": {"mistral_ollama": {"temperature": 0.2}}}}),
+        "query",
+        id="an overlay's llm setting (S3-9)",
+    ),
     pytest.param(setter(llm, "num_thread", 6), "query", id="llm num_thread (S2-5b)"),
     pytest.param(
         config_edit(
@@ -395,6 +414,9 @@ def test_each_input_moves_its_own_part_only(
 
 STAYS: list[Any] = [
     pytest.param(move_corpus, id="the corpus and index paths"),
+    # S3-9: the compose stack's overlay names the services' addresses on its network, the
+    # llms' base_url and the store's url, so the six parts are the real config's.
+    pytest.param(overlay(REPO_ROOT / "config.docker.yaml"), id="the docker overlay"),
     pytest.param(setter(judge, "base_url", "http://gpu-box:11434/v1"), id="the judge base_url"),
     pytest.param(setter(judge, "timeout_s", 60), id="the judge timeout"),
     pytest.param(setter(llm, "base_url", "http://gpu-box:11434"), id="the llm base_url"),

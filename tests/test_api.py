@@ -24,6 +24,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -72,7 +73,13 @@ from rag_qa.api.state import NO_INDEX_YET, REINGEST, STORE_DOWN, Served, Serving
 from rag_qa.chain import IncompatibleIndexError, NoIndexError, RetrievalQuery
 from rag_qa.components import build_store
 from rag_qa.config import load_config
-from rag_qa.ingest import CorpusUnreadableError, IngestionRunningError, IngestReport, ingest
+from rag_qa.ingest import (
+    CorpusUnreadableError,
+    IngestionRunningError,
+    IngestReport,
+    StateUnusableError,
+    ingest,
+)
 from rag_qa.manifest import STORE, DocumentRecord, EmbedderRecord, Manifest, SplitterRecord
 from rag_qa.resilience import PROBE_WAIT_S, BreakerOpenError, CircuitBreaker, mark_fallback
 from rag_qa.schema import RagConfig
@@ -947,6 +954,7 @@ def test_a_real_job_over_an_unreadable_file_reports_it_without_a_host_path(
     ("error", "exit_code"),
     [
         (IngestionRunningError("another ingestion is running (index.lock is locked)"), 2),
+        (StateUnusableError("cannot use {corpus}/../var/ingest.lock: permission denied"), 2),
         (FileNotFoundError("Corpus directory not found: {corpus} (set by paths.data)"), 2),
         (CorpusUnreadableError("Corpus directory not readable: {corpus} (Permission denied)"), 2),
         (RuntimeError("unexpected, at {corpus}/x.pdf"), 1),
@@ -1641,9 +1649,9 @@ def test_qdrant_down_on_a_refresh_is_named_by_its_own_failure_not_the_breaker_s(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # A refresh's first read fails three times against a Qdrant that is down, which opens
-    # the breaker, so the read again under the reopen lock is refused. The first read's
-    # failure, Qdrant's own, decides: the index is not served, and the log says why, not
-    # that the breaker refused (S3-6's second review).
+    # the breaker. That failure, Qdrant's own, decides, and the alias is not read again: the
+    # index is not served, and the log says why, not that the breaker refused (S3-6's second
+    # review).
     ingest(scratch_config)
     monkeypatch.setattr(resilience, "backoff_s", lambda attempt: 0.0)
     with serve(scratch_config, tmp_path) as (client, serving):
@@ -1661,6 +1669,78 @@ def test_qdrant_down_on_a_refresh_is_named_by_its_own_failure_not_the_breaker_s(
     assert serving.served.unseen
     assert caplog.text.count("Not serving an index: cannot use Qdrant") == 1
     assert "Not serving an index: Qdrant is not answering" not in caplog.text
+
+
+def test_a_hung_qdrant_costs_a_refresh_one_read_within_one_retrieval_s_budget(
+    scratch_config: RagConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The alias is read before the retrieval, outside its deadline: against a Qdrant that takes
+    # the request and never answers, a question took 30.8 s to its 503 (S3-9's drill).
+    ingest(scratch_config)
+    with serve(scratch_config, tmp_path) as (client, serving):
+        assert client.get("/v1/health").status_code == 200
+        monkeypatch.setattr(serving.store, "deadline_s", 0.3)
+        budgets: list[float | None] = []
+
+        def hung(*args: Any, **kwargs: Any) -> Any:
+            left = resilience.remaining()
+            budgets.append(left)
+            time.sleep(max(left or 0, 0))  # the request's own timeout: what is left
+            raise ResponseHandlingException(httpx.ReadTimeout("timed out"))
+
+        monkeypatch.setattr(serving.store.client, "get_aliases", hung)
+        response = client.post("/v1/query", json={"question": "q"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == api_state.UNAVAILABLE
+    (left,) = budgets  # one read: it is not made again under the reopen lock
+    assert left is not None and 0 < left <= 0.3
+
+
+def test_a_wait_for_a_worker_thread_does_not_count_against_qdrant(
+    scratch_config: RagConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Retrievals whose clients left hold a thread each while they wait for the lock. With the
+    # pool full past the deadline, the alias read began with no time left and was never sent:
+    # a healthy Qdrant became "could not be opened" (S3-9's first review).
+    ingest(scratch_config)
+    with serve(scratch_config, tmp_path) as (_, serving):
+        served = serving.served
+        assert served.ready
+        monkeypatch.setattr(serving.store, "deadline_s", 0.3)
+
+        async def refresh_behind_a_full_pool() -> None:
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            busy = loop.run_in_executor(None, time.sleep, 0.6)
+            await serving.refresh()
+            await busy
+
+        asyncio.run(refresh_behind_a_full_pool())
+        assert serving.served is served
+
+
+def test_a_reopen_gets_one_retrieval_s_budget_from_when_it_holds_the_lock(
+    scratch_config: RagConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The wait for a retrieval under way does not count: a slow one must not turn a healthy
+    # Qdrant into "could not be opened".
+    ingest(scratch_config)
+    with serve(scratch_config, tmp_path) as (client, serving):
+        serving.served = replace(serving.served, unseen=True)  # the next request reopens
+        budgets: list[float | None] = []
+        opening = api_state.open_served
+
+        def spying(*args: Any) -> Any:
+            budgets.append(resilience.remaining())
+            return opening(*args)
+
+        monkeypatch.setattr(api_state, "open_served", spying)
+        serving.retrieval_lock.acquire()
+        threading.Timer(0.5, serving.retrieval_lock.release).start()
+        assert client.get("/v1/documents").status_code == 200
+        (left,) = budgets
+        assert left is not None
+        assert serving.store.deadline_s - 0.4 < left <= serving.store.deadline_s
 
 
 def test_a_read_again_refused_under_the_reopen_lock_changes_nothing(

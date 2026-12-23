@@ -5,10 +5,56 @@
 
 ## Now
 
-**Next action: S3-8's merge commit on PR #28** (`feat/s3-8-api-hardening`), once CI is green on
-this record; then S3-9. The PR's title and the merge message carry the breaking changes
-(`f961a25`, `bad1070`). The second review's live check (`kill -9` mid-job, a restart, the
-failed-runs counter scraped before any request) was optional, and was not run.
+**Next action: merge S3-9** (PR #29, `feat/s3-9-containers`), once CI is green on the second
+review's fixes. S3-9 is implemented and drilled (2026-12-23); the story has the verification record.
+
+- **Its second review is done (2026-12-24):** no blocker, six findings, all fixed on the PR (the
+  story, "Second review"). Caddy's readiness block let `/v1/health%0a` through, a malformed key was
+  printed whole in an error, and the build context took any file under `src/`. README now covers
+  changing a secret in `.env`, the 16 s bound per step, and the stack's subnet.
+
+- **Its first review is done (2026-12-23):** no blocker, three findings, all fixed on the PR (the
+  story, "First review"). The retrieval deadline now bounds a whole request, a full thread pool no
+  longer makes a healthy Qdrant look down, and the replica count is `RAG_APP_REPLICAS` in `.env`.
+
+- **What it built:** the image, the compose stack with TLS at Caddy, `RAG_CONFIG_OVERLAY`, CI's
+  `container` job with Trivy, the `eval` extra's audit, and a weekly run.
+- **Nothing hashed moved:** `rag-eval check` exits 0, and the contexts are IDENTICAL to S3-2's.
+- **Two breaking commits:** the config refuses credential-named keys and a cleartext fallback; and
+  compose's Qdrant needs a key, with `RAG_UID` and `RAG_GID` in `.env`.
+- **Ruleset 25561360 requires `container` too** (read on 2026-12-23), beside `check`, `deploy-config`
+  and `eval-retrieval`.
+- **`main`'s Audit step fails until S3-9 merges:** 44 advisories published since 2026-10-27
+  (caveat 37).
+- **Next, before S3-12: the `RagIngestFailed` fix (F-02),** a v1.0 item in the phase table.
+
+**The pre-v1.0 review** (2026-11-15, Fable 5.2; `~/dev/rag-fable-review/REVIEW.md`) found no
+blocker. The maintainer decided its proposals for S3-9 on 2026-12-23 (the story). Its other findings
+are in the backlog.
+
+**The live alias was published over by a test config,** and points at the real generation again
+(`rag_qa--gen-20261019T153834837765Z-7f20891e`, 1,708 points; the maintainer, 2026-10-28).
+
+- **What happened:** at 2026-10-26T19:45:33Z a run from this host published 7 fake points
+  (`rag_qa--gen-20261026T194533071237Z-622b0e1b`), and its recovery deleted the oldest generation.
+  Not the committed suite. Most likely, not proven, a hand-written probe in S3-8's second review
+  (caveat 43).
+- **Left behind:** the fake generation, which the next `rag-ingest`'s recovery deletes. No older copy
+  of the real one is left.
+
+**S3-8 is merged** (2026-10-27, PR #28, merge commit `4060839`, 09:15 UTC).
+
+- **CI** was green on the PR's last head, `b3d26ff` (run 40478343914), and is green on `main`
+  after the merge: run 40479409911, with `check`, `deploy-config` and `eval-retrieval`.
+- **Dependency Graph** run 40479422006: `pyproject.toml` gained the `rag-keys` entry point, and
+  no locked version moved.
+- **The merge message's `BREAKING-CHANGE:` trailer parses:** the rate limits, the 64 KiB body
+  limit, `X-Forwarded-For` from `RAG_API_TRUSTED_PROXIES` only, health's `keys` entry, and the
+  401's text.
+- **The second review's optional live check was not run:** `kill -9` mid-job, a restart, then
+  `rag_ingest_runs_total{status="failed"}` scraped before any request.
+- **Ruleset 25561360** requires `check`, `deploy-config` and `eval-retrieval`, and S3-9 adds
+  `container`, by a PUT built from the ruleset as it then is.
 
 **S3-8's PR is green** (2026-10-27): CI passed on `a6ed789`, the second review's record (run
 40471130129: `check` 5m27s, `deploy-config` 23s, `eval-retrieval` 2m43s), as on `646e888`
@@ -1542,13 +1588,17 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
       `.env`. `settings.py` reads the environment only, never `.env`.
     - So load it first, `set -a; . ./.env; set +a`, and pass
       `-H "api-key: $RAG_QDRANT_API_KEY"` to curl.
+    - **Every compose command needs `.env` filled in:** `RAG_UID`, `RAG_GID` and the key, an empty
+      one refused. This host's `rag_system-qdrant-1` was created before that, and stays keyless
+      until it is recreated.
     - A host `rag-query` also talks to the host's Ollama, while the stack's holds mistral
       too: stop one first (caveat 8).
 33. **The host and the containers share `var/`, so they share one uid** (design review 2).
     - A `flock` and SQLite's WAL both work across the bind mount.
     - But under another uid, a lock file a container created is a `PermissionError` to the
       host's CLI, its WAL database is read-only to the host, and the host's 0600 keys file
-      is unreadable from the container. Compose sets `user: "${UID}:${GID}"` from `.env`.
+      is unreadable from the container. Compose sets `user: "${RAG_UID}:${RAG_GID}"` from `.env`:
+      `UID` and `GID` themselves misfire there (bash refuses them, zsh calls `setuid`).
     - Never bind-mount a file on its own when it is replaced atomically, the keys file above
       all. The mount keeps the old inode, so a revocation never reaches the container. Mount
       its folder.
@@ -1605,6 +1655,14 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
       -115585 and -115572). The same CI run found filelock's and setuptools' advisories,
       which have fixed releases, so each package was bumped alone (`1cc5c54`), as certifi
       and aiohttp were.
+    - **The fourth, on 2026-12-23, in S3-9's PR:** eight more, published on 2026-10-30 and
+      2026-12-22 (fixed in 6.21.3, 6.21.4 and 7.2.0), so nineteen in all. Two are unreachable
+      (cloning, strict mode); six need a hostile PDF in `corpus/`. **S3-11b must now bump to 7.2.0 or
+      later,** a major release, where 6.21.2 was measured.
+    - **transformers has an exception too** (maintainer, 2026-12-23), with the same end:
+      GHSA-p9cj-vqc4-6qf6, in `transformers serve`, which nothing here runs. The fix is 5.25.0
+      (the backlog's line). orjson's four advisories have no fixed release.
+    - filelock and OpenTelemetry had fixed releases, and were bumped.
 38. **The hosted fallback's client is not like Ollama's** (S3-6).
     - **langchain-openai 1.6.2 shares one async HTTP client between instances,** cached per
       base URL and timeout. Closing one `ChatOpenAI`'s would close every other's, so a model
@@ -1625,8 +1683,9 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
       on stdout. `2>/dev/null` now hides the progress, and a script reading stdout sees
       the summary only.
     - **The JSON stream is not pure JSON:** the model loader's `Loading weights` bar prints
-      between the lines unless `HF_HUB_DISABLE_PROGRESS_BARS=1` (S3-9 sets it in the
-      image). Filter with `jq -R 'fromjson? // empty'`.
+      between the lines unless `HF_HUB_DISABLE_PROGRESS_BARS=1`, which the image sets: a
+      container's log is JSON on every line, a library's Python warnings included
+      (S3-9). Filter with `jq -R 'fromjson? // empty'`.
     - **`rag-eval` logs warnings only,** so the corpus walk's progress stays out of its
       tables.
 40. **A field added to a committed run file must be left out of the dump while unset**
@@ -1659,6 +1718,16 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
       so a recipe that shows a 401 first leaves the bucket short for a minute.
     - **The keys file is `var/api-keys.json`** (`RAG_API_KEYS_FILE`); a live run's test keys
       belong in it only for the run. Its job records stay in `var/jobs.sqlite3`.
+43. **A script outside the suite that builds a store from a test config reaches the live index**
+    (S3-9's plan, 2026-10-27).
+    - **The suite's in-memory Qdrant is a fixture,** so a hand-written probe that reuses
+      `make_config` or `use_fakes` has none. It falls through to `localhost:6333` and the alias
+      `rag_qa`, and an ingest there publishes over the live alias.
+    - **It happened once:** 7 fake points at 2026-10-26T19:45:33Z, and that run's recovery deleted
+      a real generation ("Now").
+    - **Give every probe a store of its own:** `RAG_QDRANT_URL` naming a throwaway Qdrant, or
+      `rag_qa.vectorstore.connect` patched to `QdrantClient(":memory:")`, as the suite's child
+      processes do. Read `curl -s 127.0.0.1:6333/aliases` before and after.
 
 ## GPU offload notes (nothing *requires* GPU; Colab/Kaggle available)
 
@@ -1792,12 +1861,13 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-6](phase-3/S3-6-resilience.md) | Timeouts, retries, circuit breakers and the hosted fallback | NFR-6, DEC-9, DEC-21, SRS §2.4 | S3-2 | Done 2026-10-23 (PR #24, merged 2026-10-23) |
 | [S3-7](phase-3/S3-7-observability.md) | Structured logs, metrics and the capacity benchmarks | NFR-10 (logs, metrics), NFR-1, NFR-2 (a), NFR-3, DEC-22 (logs, metrics) | S3-6 | Done 2026-10-25 (PR #25, merged 2026-10-25) |
 | [S3-7b](phase-3/S3-7b-traces-alerts.md) | Traces and alerts | NFR-10 (traces), DEC-22 (traces, alerts) | S3-7 | Done 2026-10-26 (PR #26, merged 2026-10-26; a fix after it, PR #27, merged 2026-10-26) |
-| [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, awaiting its merge) |
-| [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Todo |
+| [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`) |
+| [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Implemented and drilled 2026-12-23; PR #29, both reviews done, to be merged |
+| F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. Today it stays silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Todo: a fix PR after S3-9 and before S3-12 (maintainer, 2026-12-23) |
 | [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Todo |
 | [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
 | [S3-11b](phase-3/S3-11b-tier2-commit.md) | Commit the tier-2 re-run: v1.0's configuration and floors | DEC-26 (the re-run), §9 LLM01, NFR-2 (numbers) | S3-11 | Todo |
-| [S3-12](phase-3/S3-12-phase-3-exit.md) | Phase 3 exit: end to end on the stack, the SRS amended, docs, 1.0.0 | — (exit); the SRS amend session | S3-1 … S3-11b | Todo |
+| [S3-12](phase-3/S3-12-phase-3-exit.md) | Phase 3 exit: end to end on the stack, the SRS amended, docs, 1.0.0 | — (exit); the SRS amend session | S3-1 … S3-11b, the F-02 fix | Todo |
 
 **Order.** The numbering is the order, and the Depends column holds throughout.
 
@@ -1902,9 +1972,10 @@ diffed this backlog against `main`'s: no line was dropped.
 
 ### Opened in Phase 3 stories
 
-- **S3-11b — bump pypdf to 6.21.2 or later, with `CHUNKING_VERSION` 2, and end the audit
+- **S3-11b — bump pypdf to 7.2.0 or later (2026-12-23; 6.21.2 before), with `CHUNKING_VERSION` 2,
+  and end the audit
   exception** (found in S3-5's CI, extended in S3-6's and S3-7's, caveat 37). The re-run rebuilds every
-  index anyway; then remove the Audit step's date check and its eleven `--ignore-vuln`, and
+  index anyway; then remove both Audit steps' date checks and pypdf's nineteen `--ignore-vuln`, and
   record tier 1 before
   and after. S3-5 measured 6.21.2: 0.950 / 0.771 / 0.842, against 0.950 / 0.796 / 0.858 now.
   Decide the soft hyphens below in the same change, since both alter the chunks.
@@ -1916,7 +1987,8 @@ diffed this backlog against `main`'s: no line was dropped.
   re-embed and a tier-2 re-run, which only S3-11b's batched re-run can absorb. Weigh it there
   with tier 1 before and after; otherwise it stays.
 
-- **S3-9 — `ubuntu-latest` becomes Ubuntu 26 from 2026-10-19** (found in S3-2's CI run
+- **Closed by S3-9 (2026-12-23): every job is pinned to `ubuntu-26.04` — `ubuntu-latest` becomes
+  Ubuntu 26 from 2026-10-19** (found in S3-2's CI run
   39283008142, as an annotation). Both CI jobs run on it, and the Qdrant service container
   and the system tools come from the image. S3-9, which pins the CI images, pins the
   runner too, or records why not.
@@ -1945,13 +2017,15 @@ diffed this backlog against `main`'s: no line was dropped.
   hashed input. A `BreakerOpenError`, or a store error it caused, now logs that line with
   `service` and `retry_after_s` as fields; the `error` event is unchanged.
 
-- **S3-9 — the image installs no extra, so the stack has no hosted fallback** (found in
+- **Closed by S3-9 (2026-12-23): a build argument, `RAG_IMAGE_EXTRAS=fallback` — the image
+  installs no extra, so the stack has no hosted fallback** (found in
   S3-6). A deployment that wants one needs the `fallback` extra in the image, and
   `RAG_FALLBACK_API_KEY` in `.env`, which compose's `env_file` passes to the app.
   `.env.example` names the variable already; S3-9 decides whether the image carries the
   extra, or says how to build one that does.
 
-- **S3-9 — Pillow 12.3.0 in the `eval` extra** (found in S3-5's second review). 24
+- **Closed by S3-9 (2026-12-23): 13.0.0 — Pillow 12.3.0 in the `eval` extra** (found in S3-5's
+  second review). 24
   advisories were published on 2026-10-21 at 21:11 UTC, all fixed in 13.0.0. Pillow comes
   through ragas alone, so CI's main Audit does not see it; S3-9's new `eval` Audit step
   would. `uv lock --upgrade-package pillow` moves Pillow alone; S3-9's story has the bump,
@@ -1967,7 +2041,8 @@ diffed this backlog against `main`'s: no line was dropped.
   documents were loaded."; the cause is only in the log lines above it. The line is shared
   with the API's job report, so the wording is a small contract. Cosmetic; no hashed input.
 
-- **S3-9 — the retrieval deadline is not a hard bound** (found in S3-6's first
+- **Closed by S3-9 (2026-12-23): every request is capped, `deadline_s` + 1 s — the retrieval
+  deadline is not a hard bound** (found in S3-6's first
   review). Only `search` trims its request's timeout to what the deadline has left, so a
   retrieval's alias read against a Qdrant that accepts and never answers takes 20.2 s
   under `deadline_s: 15` (two attempts of `timeout_s: 10`), and `rag-query`'s start-up check
@@ -1990,13 +2065,15 @@ diffed this backlog against `main`'s: no line was dropped.
   S3-11b times what ships. If nothing meets 2 s, S3-12's amend session sets the target from
   S3-11b's measured p95.
 
-- **S3-9 — the model loader's progress bar prints between JSON log lines** (found in S3-7's
+- **Closed by S3-9 (2026-12-23): off in the image — the model loader's progress bar prints between
+  JSON log lines** (found in S3-7's
   first review). transformers' `Loading weights` bar writes to stderr outside logging, so a
   JSON stream, such as a container's, carries non-JSON lines.
   `HF_HUB_DISABLE_PROGRESS_BARS=1` silences it, but huggingface_hub reads it at import, so
   it belongs in the image's environment, not in code. S3-9's story has the line.
 
-- **S3-9 — the app's environment for S3-7b's files** (S3-7b's close-out). `prometheus.yml`
+- **Closed by S3-9 (2026-12-23) — the app's environment for S3-7b's files** (S3-7b's close-out).
+  `prometheus.yml`
   scrapes the `app` replicas on port 9464, so compose's app sets `RAG_API_METRICS_PORT=9464`,
   and `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318` under the observability profile.
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` alone turns nothing on (S3-7b's second review):
@@ -2012,7 +2089,8 @@ diffed this backlog against `main`'s: no line was dropped.
   The receiver is null today (`deploy/alertmanager/alertmanager.yml`), so no page reaches
   anyone yet.
 
-- **Whichever story next runs `tests/test_fallback_openai.py` — a stale assertion** (found in
+- **Closed by S3-9 (2026-12-23): fixed, and CI runs the file — `tests/test_fallback_openai.py`'s
+  stale assertion** (found in
   S3-7b). `test_the_fallback_streams_the_answer_and_sends_what_the_entry_says` asserts that
   no `stream_options` is sent; `groq_fallback`'s `stream_usage: true` (S3-7) sends one, so it
   fails with the `fallback` extra installed, on `main` too. CI installs no extra and skips the
@@ -2030,7 +2108,8 @@ diffed this backlog against `main`'s: no line was dropped.
   create, the collection is left behind (`--cleanup` removes it). Cosmetic; no hashed
   input.
 
-- **S3-9 — the config's no-secrets rule is name-based** (found in S3-6's first review; moved
+- **Closed by S3-9 (2026-12-23): hyphens, header names and `https` are covered; README calls it
+  best-effort — the config's no-secrets rule is name-based** (found in S3-6's first review; moved
   from S3-8 by its plan, 2026-10-26: the config schema, not the API's keys; S3-9's story has
   the line).
   `Components.check_api_keys` refuses `api_key` and `*_api_key`, in any case and depth.
@@ -2040,7 +2119,8 @@ diffed this backlog against `main`'s: no line was dropped.
   require `https` unless the host is loopback; or say in the docs that the rule is
   best-effort. A config the maintainer writes, so not urgent.
 
-- **S3-9 — the Qdrant URL in an ingest job's error text** (found in S3-2's second review;
+- **Closed by S3-9 (2026-12-23): kept, an internal address that only an `ingest` key reads — the
+  Qdrant URL in an ingest job's error text** (found in S3-2's second review;
   moved from S3-8 by its plan, 2026-10-26; S3-9's story has the line).
   `describe_error` passes `cannot use Qdrant at http://host:6333 (…)` through to
   `GET /v1/ingest/<job>` clients. Not a path, so DEC-18 holds; since S3-8 only an `ingest` key
@@ -2051,6 +2131,30 @@ diffed this backlog against `main`'s: no line was dropped.
   comes ahead of the 401, now over at most 64 KiB, and draws on no bucket. A per-address
   bucket in a middleware, before parsing, would cover it; Caddy's own limits are the other
   place (S3-9). Bounded, and DEC-23 asked no more.
+
+- **Opened by S3-9 (2026-12-23), the version bumps it held back.** Each is a change of its own; the
+  weekly run turns red when the ignores that cover them expire, on 2027-01-20.
+  - **transformers 5.25 or later.** It also moves huggingface-hub to 2.x, langchain-core to 1.9,
+    langsmith (whose newer releases replace orjson with `meteorjson`, clearing orjson's four
+    ignores in the main environment), sentence-transformers and tokenizers. The embeddings rest on
+    it: prove the contexts IDENTICAL.
+  - **Qdrant 1.20.** The live index's server: the upgrade path, the server tests, and a snapshot
+    first (S3-10).
+  - **Ollama,** 0.22.1 to 0.40.x, on the host and in the stack together. It can change the
+    answers, so it belongs before S3-11b's re-run.
+  - **uv,** 0.11.8 to 0.13.x: the Dockerfile, `ci.yml` and CLAUDE.md together.
+  - **Caddy,** once a release is built with golang.org/x/net 0.64.0: CVE-2026-97044 is reachable.
+
+- **From the pre-v1.0 review (2026-11-15), outside S3-9 and not yet triaged.** The evidence is in
+  `~/dev/rag-fable-review/REVIEW.md`. F-02 is in the phase table.
+  - **F-01, medium:** the last documents can never be removed from the index: an empty corpus exits
+    1 and leaves them served.
+  - **F-03, medium:** the public repository says MIT and has no `LICENSE` file.
+  - **F-05, medium:** no story owns the backlog line on one failed answer paging a quiet host. The
+    fast-burn rules need a minimum count before Alertmanager gets a real receiver.
+  - **F-06, medium:** S3-12 is three stories in one.
+  - **F-09, low:** S3-10's Verification aims the server tests at port 6333, the live Qdrant.
+  - **F-13, low:** in the suite, only the `connect` patch stands between a store and the live index.
 
 ### Closed in Phase 3
 
@@ -2091,6 +2195,10 @@ diffed this backlog against `main`'s: no line was dropped.
     to S3-9.
   - **What it opened:** one line, a body that is not JSON parsed before authentication; and
     caveat 42.
+- **S3-9 (2026-12-23, before its PR):**
+  - **What it closed:** SRS §11's container and CI-scanning rows and its config overlays (§8.3); §9
+    LLM05 for the image; DEC-24; TLS; and the twelve backlog lines marked above.
+  - **What it opened:** the held-back version bumps, and the pre-v1.0 review's findings outside it.
 - **S3-7b's fix (2026-10-26, PR #27):** NFR-2b's answers cancelled before their first token,
   which S3-7b opened. They count in the latency SLIs once they had waited past the objective
   (`rag_abandoned_seconds`), so a hung model whose users give up pages. The record of S3-7b's
@@ -2179,7 +2287,7 @@ diffed this backlog against `main`'s: no line was dropped.
 
 ### Re-deferred at the Phase 1 exit
 
-- **S3-9 — the Docker image installs with `uv sync` or `uv export`, never
+- **Closed by S3-9 (2026-12-23) — the Docker image installs with `uv sync` or `uv export`, never
   `pip install .` (found in S1-7's review).** `pip install .` and
   `uv pip install .` ignore dependency groups, so they skip the `cpu` group and
   pull torch from PyPI as the CUDA build, with GBs of `nvidia-*` wheels. `uv sync`
@@ -2195,7 +2303,8 @@ diffed this backlog against `main`'s: no line was dropped.
     job, and uvicorn logs the cancelled tasks as errors; the exit is still 0. Harmless at
     exit. Only a repeated SIGINT forces: a second SIGTERM does not, so `docker stop`
     (SIGTERM, then SIGKILL after 10 s) never takes this path.
-- **S3-9, decided in DEC-24 — audit-gate policy (S1-8 review).** CI's Audit step does a live
+- **Closed by S3-9 (2026-12-23), decided in DEC-24 — audit-gate policy (S1-8 review).** CI's Audit
+  step does a live
   advisory lookup and blocks, so a new advisory with no fixed release turns every
   PR red, docs-only ones included. **First seen 2026-10-07 on S2-5's PR:** multidict
   6.9.0 (CVE-2026-104874). A fixed release existed, so a one-package lock bump was the
@@ -2349,7 +2458,8 @@ diffed this backlog against `main`'s: no line was dropped.
       Phase 3. Either moves `judge` and needs a re-score.
   - **Answer relevancy is all-or-nothing on hedging.** ragas zeroes a "noncommittal"
     answer, so one hedge in an otherwise right answer costs about 0.04 of the mean.
-- **S3-9, the bump and the policy (design review 1) — the `eval` extra's advisories.**
+- **Closed by S3-9 (2026-12-23), the bump and the policy (design review 1) — the `eval` extra's
+  advisories.**
   Design review 1 found four, all published before the Phase 3 pass:
   - `langchain` 1.3.2, PYSEC-2026-2192, fixed in 1.3.9;
   - `langgraph-sdk` 0.3.15, CVE-2026-104873, fixed in 0.4.4;

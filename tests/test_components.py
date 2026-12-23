@@ -225,12 +225,12 @@ def test_the_store_is_built_from_pipeline_vector_store(make_config: MakeConfig) 
 
 def test_an_api_key_in_the_store_entry_is_refused_at_load(make_config: MakeConfig) -> None:
     # The key comes from RAG_QDRANT_API_KEY only (§9). Until S3-6 the store's missing kwarg
-    # refused it at build; now any component key named like an API key is refused at load,
+    # refused it at build; now any component key named like a credential is refused at load,
     # naming where and the variables, never the value.
     path = make_config(
         lambda c: c["components"]["vector_stores"]["qdrant"].update(api_key="sk-sentinel")
     )
-    with pytest.raises(ConfigError, match="vector_stores.qdrant.api_key: an API key") as exc:
+    with pytest.raises(ConfigError, match="vector_stores.qdrant.api_key: a credential") as exc:
         load_config(path)
     assert "RAG_QDRANT_API_KEY" in str(exc.value)
     assert "sk-sentinel" not in str(exc.value)
@@ -369,6 +369,16 @@ def test_a_fallback_without_its_key_is_refused_naming_the_variable(make_config: 
         "the hosted fallback components.llms.groq_fallback needs its API key in "
         "RAG_FALLBACK_API_KEY, which is not set."
     )
+
+
+def test_a_fallback_key_no_header_can_carry_is_refused_and_never_repeated(
+    make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RAG_FALLBACK_API_KEY", "gsk-sentinel ")
+    with pytest.raises(ConfigError) as exc:
+        build_fallback_llm(load_config(make_config(with_fallback)))
+    assert "RAG_FALLBACK_API_KEY: must be visible ASCII characters" in str(exc.value)
+    assert "gsk-sentinel" not in str(exc.value)
 
 
 def test_a_fallback_without_its_extra_says_how_to_install_it(

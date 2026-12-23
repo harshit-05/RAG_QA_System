@@ -62,6 +62,7 @@ from langchain_core.documents import BaseDocumentCompressor, Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.runnables import Runnable, RunnableLambda
 
+from rag_qa import resilience
 from rag_qa.api.jobs import IngestJobs
 from rag_qa.chain import (
     IncompatibleIndexError,
@@ -450,9 +451,17 @@ class Serving:
 
     async def _current(self) -> str | None | StoreError:
         """The alias's target now, read in a thread (a request with a timeout must not hold
-        the event loop), or the error that stopped it being read."""
+        the event loop), or the error that stopped it being read. The attempts share one
+        retrieval's budget, ``deadline_s``: a Qdrant that takes the request and never answers
+        cost a question 30.8 s before (S3-9's drill). The budget starts in the thread, since a
+        wait for a free one is no fault of Qdrant's (S3-9's first review)."""
+
+        def read() -> str | None:
+            with resilience.deadline(self.store.deadline_s):
+                return live_generation(self.store)
+
         try:
-            return await asyncio.to_thread(live_generation, self.store)
+            return await asyncio.to_thread(read)
         except StoreError as e:
             return e
 
@@ -467,7 +476,8 @@ class Serving:
         reranker. Concurrent requests reopen once, whether the open succeeds or fails: a
         failed one records no generation as seen, so without the attempt count each request
         queued behind it would try again in turn (S2-7's second review). An alias that
-        cannot be read makes the server not-ready until one can.
+        cannot be read makes the server not-ready until one can, and is not read again under
+        the lock: its attempts have had their budget (:meth:`_current`, S3-9).
 
         While Qdrant's breaker is open, it returns at once and asks nothing: the back-off
         after a failed reopen (DEC-21). The first refresh after the wait is the probe. A read
@@ -486,13 +496,9 @@ class Serving:
         async with self._reopen_lock:
             if self._reopens != attempts:
                 return  # another request reopened it, or tried, while this one waited
-            current = await self._current()
+            current = first if isinstance(first, StoreError) else await self._current()
             if _refused(current):
-                # The first read's own failures may have opened the breaker: then that
-                # failure, Qdrant's, decides. Otherwise nothing new is known.
-                if not isinstance(first, StoreError):
-                    return
-                current = first
+                return  # nothing new is known about Qdrant
             if isinstance(current, StoreError):
                 if not self.served.unseen:
                     logger.warning("Not serving an index: %s", current)
@@ -506,7 +512,9 @@ class Serving:
             self.pipeline = replace(self.pipeline, retrieve=self._serialized(retrieve))
 
     def _reopen(self) -> tuple[Runnable[RetrievalQuery, list[Document]] | None, Served]:
-        with self.retrieval_lock:
+        # The budget starts once the lock is held: a wait behind a retrieval is no fault of
+        # Qdrant's, and must not make the server not-ready.
+        with self.retrieval_lock, resilience.deadline(self.store.deadline_s):
             return open_served(self.config, self.store, self.embeddings, self.reranker)
 
     def breakers(self) -> dict[str, CircuitBreaker]:

@@ -44,6 +44,7 @@ from rag_qa.registry import build_object
 from rag_qa.schema import CLIENT_KWARGS, RagConfig
 from rag_qa.settings import (
     ENV_FALLBACK_API_KEY,
+    ENV_FALLBACK_PREFIX,
     ENV_QDRANT_PREFIX,
     FallbackSettings,
     describe_settings_error,
@@ -211,13 +212,19 @@ def build_fallback_llm(config: RagConfig) -> BaseChatModel | None:
     Its key is ``RAG_FALLBACK_API_KEY``'s, passed by this code: left to its own default,
     ``ChatOpenAI`` would read ``OPENAI_API_KEY``, or a LangSmith gateway key, and send it to
     the entry's ``base_url``. Raises :class:`~rag_qa.config.ConfigError` when the key is
-    not set, naming the variable and never a value, or when the ``fallback`` extra is not
-    installed. Building it sends nothing: no question leaves the host until it answers.
+    not set or no header could carry it, naming the variable and never a value, or when the
+    ``fallback`` extra is not installed. Building it sends nothing: no question leaves the host
+    until it answers.
     """
     ref = config.pipeline.query.fallback_llm
     if ref is None:
         return None
-    key = FallbackSettings().api_key
+    try:
+        key = FallbackSettings().api_key
+    except ValidationError as e:  # a key no header can carry; the message never repeats it
+        raise ConfigError(
+            f"Invalid environment:\n{describe_settings_error(e, ENV_FALLBACK_PREFIX)}"
+        ) from None
     if key is None:
         raise ConfigError(
             f"the hosted fallback {ref} needs its API key in {ENV_FALLBACK_API_KEY}, which is "

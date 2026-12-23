@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import sys
+import warnings
 from typing import Any
 
 import pytest
@@ -136,6 +137,20 @@ def test_a_librarys_info_line_stays_out_and_its_warning_comes_through(
     logging.getLogger("httpx").info("HTTP Request: POST http://localhost:11434/api/chat")
     logging.getLogger("httpx").warning("a warning")
     assert [line["event"] for line in json_lines(capsys.readouterr().err)] == ["a warning"]
+
+
+def test_a_python_warning_is_a_json_line_too(
+    as_json: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # qdrant-client's, at every connect with a key over HTTP, was plain text between the
+    # container's JSON lines (S3-9's drill).
+    warnings.warn("Api key is used with an insecure connection.", UserWarning, stacklevel=1)
+    (line,) = json_lines(capsys.readouterr().err)
+    assert "UserWarning: Api key is used with an insecure connection." in line["event"]
+    assert (line["level"], line["logger"]) == ("warning", "py.warnings")
+    captured = warnings.showwarning
+    logs.reset_logging()
+    assert warnings.showwarning is not captured  # printed as Python prints them again
 
 
 def test_uvicorns_records_are_formatted_as_ours_without_their_coloured_copy(

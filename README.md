@@ -55,8 +55,10 @@ git clone https://github.com/harshit-05/RAG_QA_System.git
 cd RAG_QA_System
 uv sync                      # builds .venv from the lockfile, with CPU-only PyTorch
 ollama pull mistral          # or: ollama pull phi3  (see Configuration)
+cp .env.example .env         # set RAG_UID, RAG_GID and RAG_QDRANT_API_KEY in it (Deployment)
 docker compose up -d qdrant  # the vector store, on 127.0.0.1:6333; it restarts with Docker
 curl -s 127.0.0.1:6333/readyz   # "all shards are ready"
+set -a; . ./.env; set +a     # the commands send Qdrant's key, from RAG_QDRANT_API_KEY
 
 # put your PDF / DOCX / TXT / MD files in corpus/ (subfolders too), then:
 uv run rag-ingest            # builds the index in Qdrant
@@ -149,6 +151,15 @@ before. What needs something from you:
    `Retry-After`. A body over 64 KiB gets `413`. `X-Forwarded-For` is believed only from
    `RAG_API_TRUSTED_PROXIES`, never from loopback by default. `RAG_API_TOKEN` keeps working;
    `rag-keys` makes named keys beside it.
+7. **Qdrant wants an API key, and compose wants `.env`.** Every compose command reads the
+   whole of `compose.yaml`, which needs `RAG_UID`, `RAG_GID` and `RAG_QDRANT_API_KEY` from
+   `.env`, the last never empty ([Deployment](#deployment)). The next `docker compose up -d
+   qdrant` recreates the container with the key, and the index in its volume is kept. From
+   then on, load `.env` in the shell before any command (`set -a; . ./.env; set +a`), and
+   pass `-H "api-key: $RAG_QDRANT_API_KEY"` to a `curl` of Qdrant's API; `/readyz` needs none.
+8. **The config refuses more names for a secret.** Besides `api_key`, a component key named
+   like any credential is refused at load, and a hosted fallback must be `https`
+   ([Configuration](#configuration)).
 
 ### Upgrading from v0.2
 
@@ -366,9 +377,9 @@ uv run rag-keys revoke bot                        # a running server refuses it 
 - **Scopes:** `query` asks questions and lists the documents; `ingest` starts and reads ingest
   jobs. The docs and the schema take any valid key; the health probes take none. A key
   without the route's scope gets `403`.
-- **The file lives in `var/`,** which S3-9's compose stack will mount as a folder: a file
-  mounted on its own would keep its old version in the container after `rag-keys` replaced
-  it. A running server reads it again within 5 s of a change. One that is missing or does not
+- **The file lives in `var/`,** which the [compose stack](#deployment) mounts as a folder: a
+  file mounted on its own would keep its old version in the container after `rag-keys`
+  replaced it. A running server reads it again within 5 s of a change. One that is missing or does not
   parse is refused whole: every key gets `503`, and `GET /v1/health` is `503` and says why,
   never which key (the server log says that), until it parses again; `RAG_API_TOKEN` still
   works.
@@ -400,8 +411,8 @@ uv run rag-keys revoke bot                        # a running server refuses it 
   to the proxy's own address, never a network range; uvicorn's own `FORWARDED_ALLOW_IPS` is
   ignored.
 - **Use plain HTTP only on a network you trust.** A key travels in cleartext without TLS,
-  and `rag-serve` warns about it when it listens beyond this machine; S3-9's compose stack will
-  put Caddy, with TLS, in front.
+  and `rag-serve` warns about it when it listens beyond this machine. The
+  [compose stack](#deployment) puts Caddy, with TLS, in front.
 - **Browsers are refused.** Any request with an `Origin` header gets `403`, and every POST
   must be `application/json`. So a web page you visit cannot reach the server, even on
   localhost. Scripts, `curl` and the CLI send no `Origin`.
@@ -436,6 +447,173 @@ A SIGTERM stops it the same way as one Ctrl-C, and the process then ends by that
 (status 143), as service managers expect. It exits 2, with the reason, when it cannot
 start: invalid settings, a non-loopback host without a credential, a configuration error,
 Qdrant or Ollama not answering, or the port in use, the metrics' included.
+
+## Deployment
+
+`compose.yaml` runs the API as a stack, with TLS in front:
+
+- Qdrant, the index;
+- Ollama, with the model `config.yaml` answers with;
+- `rag-serve`, built from the `Dockerfile` with CPU torch and its two models inside, so it
+  fetches nothing at run time;
+- Caddy, which terminates TLS and balances the app's replicas.
+
+**Before the first start, the costs.**
+
+- **Downloads:** the first build downloads CPU torch, the stack, CPython and both models,
+  about 0.55 GB; the Ollama image is about 3.8 GB. The stack keeps its own models, so mistral
+  comes down again, about 4.1 GB beside the host's copy.
+- **Memory:** with mistral loaded and two replicas, the stack holds about 7.5 GB. Stop the
+  host's own model first (`ollama stop mistral`), and the stack's before a host `rag-query`,
+  which talks to the host's Ollama.
+
+```bash
+cp .env.example .env     # then fill in RAG_UID and RAG_GID (id -u, id -g) and
+                         # RAG_QDRANT_API_KEY (openssl rand -hex 32)
+mkdir -p var             # the state the app shares with the host's CLI: Docker must not make it
+docker compose up -d     # builds the image, pulls mistral once, starts the stack
+docker compose ps        # every service healthy, after a few minutes the first time
+```
+
+Then, from the host, a key, Caddy's certificate and the first ingest:
+
+```bash
+set -a; . ./.env; set +a              # a host shell reads the environment only
+export RAG_API_KEYS_FILE=$PWD/var/api-keys.json
+TOKEN=$(uv run rag-keys add laptop --scope query,ingest)
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt var/caddy-root.crt
+curl --cacert var/caddy-root.crt https://localhost/v1/health/live    # 200, over TLS
+curl --cacert var/caddy-root.crt -X POST https://localhost/v1/ingest -H "Authorization: Bearer $TOKEN" \
+     -H 'content-type: application/json' -d '{"rebuild": false}'
+```
+
+Questions then go to `https://localhost/v1/query` as in [HTTP API](#http-api), with the key.
+Until `rag-keys` has made the keys file, every key gets `503` and readiness says why, while
+liveness stays `200`. The host's `rag-ingest` and `rag-keys` work on the same `var/`, under
+the same uid.
+
+**What the stack sets.**
+
+- **`config.yaml` is this checkout's,** mounted read-only over the copy in the image, so the
+  host's `rag-ingest` and the stack's ingest jobs work from one file. The overlay
+  `config.docker.yaml` ([Overlays](#overlays)) adds where Ollama and Qdrant are on the stack's
+  network. Both, and the Caddyfile, are read at start: after an edit,
+  `docker compose up -d --force-recreate app` (or `caddy`). Some edits need more
+  ([Changing a model](#changing-a-model-in-the-stack)).
+- **The app runs as `RAG_UID:RAG_GID`,** with a read-only filesystem: it writes only to
+  `var/`, which is mounted as a folder with the keys file in it, and to `/tmp`.
+- **Caddy's address is the one trusted proxy** (`RAG_API_TRUSTED_PROXIES`). The app's port is
+  never published, since a published port's connections would come from inside the network;
+  nor are the metrics' (9464), which carry no key.
+- **Qdrant needs `RAG_QDRANT_API_KEY`,** and compose refuses an empty one: Qdrant would read it
+  as no key at all. Its port is on `127.0.0.1` only, for the host's CLI. A `curl` of its API
+  passes `-H "api-key: $RAG_QDRANT_API_KEY"`; `/readyz` needs none. Its web UI is off
+  (`/dashboard` answers 404): it is served without the key, and nothing here uses it.
+- **A name of your own:** set `RAG_SITE_ADDRESS` in `.env`. A local name (`localhost`,
+  `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, an IP address) gets a certificate
+  from Caddy's own CA, whose root is the file copied above. A public name gets one from
+  Let's Encrypt.
+- **Caddy's ports are on `127.0.0.1` only,** until `RAG_BIND_ADDRESS` in `.env` says otherwise.
+  **A public site needs both:** `RAG_SITE_ADDRESS`, its name, and `RAG_BIND_ADDRESS=0.0.0.0`,
+  every interface. With the name alone, Let's Encrypt cannot reach Caddy on ports 80 and 443,
+  and there is no certificate.
+- **Readiness stays inside.** Caddy answers `404` for `/v1/health`, which needs no key and says
+  when the last ingest ran, how many documents there are and which dependency is down. It
+  passes `/v1/health/live`. On the host, this prints the status and the body, a `503`'s too:
+
+  ```bash
+  docker compose exec app python -c "import http.client; c = http.client.HTTPConnection('127.0.0.1', 8000); c.request('GET', '/v1/health'); r = c.getresponse(); print(r.status, r.read().decode())"
+  ```
+
+  An alert that names `/v1/health` means this command. With two replicas, `--index 2` after
+  `exec` asks the second.
+- **Each container's log is capped** at 50 MB (`docker compose logs` reads what is left), and
+  Qdrant's usage statistics, which it sends its vendor by default, are off.
+- **A hung Qdrant** costs a question at most `deadline_s` + 1 s, 16 s, at each step that needs
+  it. First comes the check of which index is live: a failure there is a `503`. Then the
+  retrieval, once the answer's stream has begun: a failure there is an `error` event. A Qdrant
+  that slows down before it hangs can cost both, and picking up a new index has a budget of its
+  own. Each covers a request from its connection to its last byte, but not the lookup of
+  Qdrant's host name.
+- **The stack's subnet is `172.31.9.0/24`,** so that Caddy can have a fixed address. If this host's
+  own network uses it (AWS's default VPC is `172.31.0.0/16`), change it in `compose.yaml`: the
+  subnet and its `ip_range`, Caddy's `ipv4_address`, and `RAG_API_TRUSTED_PROXIES`, which must be
+  that same address.
+
+**Two replicas:** set `RAG_APP_REPLICAS=2` in `.env`, then `docker compose up -d`. Every later
+`up` keeps the count, an upgrade's included. Caddy finds the replicas through Docker's DNS
+every 5 s, and sends a new request to the one with the fewest open. A replica
+that refuses the connection, stopping or restarting, is passed over, and the request tried on
+another. Caddy 2.11 runs no health check of its own over replicas it discovers this way: a
+replica's liveness is the image's `HEALTHCHECK`, which `docker compose ps` shows. The limits
+are those of [several replicas](#access): ingestion runs on one host, the slots and rate
+limits are each replica's own, and one Ollama queues every replica's answers.
+
+**Changing a secret or a setting in `.env`:** edit it, load it again, then recreate what uses it:
+
+```bash
+set -a; . ./.env; set +a     # a variable already in the shell wins over the file
+docker compose up -d
+```
+
+Without the first line, a shell that loaded the old `.env` hands compose the old values, and a
+token you replaced keeps working. To drop a variable, leave it empty rather than delete its line.
+Keys made with `rag-keys` need none of this: a revocation reaches the app within 5 s.
+
+**Upgrading the stack:** `git pull`, `docker compose build app`, `docker compose up -d`. When a
+release changes how documents are split or embedded, its notes say so, and an ingest follows.
+
+**The observability profile** adds Jaeger (`http://127.0.0.1:16686`), Prometheus
+(`http://127.0.0.1:9090`), which scrapes every replica, and Alertmanager
+(`http://127.0.0.1:9093`), all on loopback:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observability up -d
+```
+
+The endpoint is set for that one command, not in `.env`: a host shell loads `.env` too, and
+would send its own traces to an address only the stack resolves (Tracing keys on that
+variable alone; `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` on its own turns nothing on). A later
+`docker compose up -d` without it recreates the app untraced.
+
+**The hosted fallback** needs the image built with its extra, and its key: set
+`RAG_IMAGE_EXTRAS=fallback` and `RAG_FALLBACK_API_KEY` in `.env`, and add
+`pipeline: {query: {fallback_llm: components.llms.groq_fallback}}` to `config.docker.yaml`.
+Then `docker compose build app` and `up -d`.
+
+**Stopping.** `docker compose stop` gives answers in flight 5 s, as Ctrl-C does, and the app
+then exits with status 143: the SIGTERM ended it, as service managers expect, and the init
+compose gives it passes that status on. A second SIGTERM does not hurry it. 137 would mean
+Docker killed it after `stop_grace_period`, 30 s, which covers the 5 s and a trace collector
+that does not answer.
+
+### Changing a model in the stack
+
+Recreating the app picks up an edit of `config.yaml`, but the models are elsewhere:
+
+- **Another embedder or reranker:** `docker compose build app`, then `docker compose up -d`. The
+  image carries the models `config.yaml` named when it was built, and runs offline. Without the
+  build the app restarts in a loop, exiting 2, and its log says it "couldn't connect to
+  'https://huggingface.co'": the model is not in the image. A new embedder also needs a
+  `rag-ingest`, as it does anywhere.
+- **Another llm:** pull it into the stack's Ollama first,
+  `docker compose exec ollama ollama pull phi3`, then recreate the app. `ollama-pull` fetches
+  `mistral` alone, and without its model the app restarts in a loop, exiting 2.
+- **Another CPU:** every Ollama llm in `config.yaml` sets `num_thread: 10`, the physical cores
+  of the machine it was measured on. Set your own number, in `config.docker.yaml` if only the
+  stack runs there.
+- **The model unloads after five idle minutes,** Ollama's default, and the next question waits
+  for a reload and a full prefill. `OLLAMA_KEEP_ALIVE` on the `ollama` service changes that, at
+  the cost of about 5 GB held for as long.
+- **A GPU:** give the `ollama` service one in a `compose.override.yaml`, which compose reads by
+  itself. The host needs the NVIDIA Container Toolkit. This has not been tried here, where
+  there is no GPU:
+
+  ```yaml
+  services:
+    ollama:
+      deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
+  ```
 
 ## Configuration
 
@@ -487,6 +665,7 @@ directory. Environment variables override them, and the store's settings:
 | Variable | Overrides |
 | --- | --- |
 | `RAG_CONFIG` | which config file to load |
+| `RAG_CONFIG_OVERLAY` | a YAML file merged over the config before it is checked ([below](#overlays)) |
 | `RAG_DATA_PATH` | the documents folder, default `corpus/` |
 | `RAG_STATE_PATH` | `paths.state`, default `var/`: the writer lock, never the index; every writer of one collection must share it |
 | `RAG_QDRANT_URL` | the Qdrant server, default `http://localhost:6333` |
@@ -497,10 +676,43 @@ directory. Environment variables override them, and the store's settings:
 `RAG_VECTOR_STORE_PATH`, v0.3's index folder, is refused while it is set
 ([Upgrading from v0.3](#upgrading-from-v03)).
 
-No key belongs in a config file: one named `api_key`, or ending in `_api_key`, anywhere in
-`components`, is refused at load. `.env.example` lists the variables a shell sets: copy it
-to `.env` (gitignored), fill it in, and load it with `set -a; . ./.env; set +a`. rag_qa
-never reads either file.
+### Overlays
+
+An overlay adapts the config to where it runs without editing it. `RAG_CONFIG_OVERLAY` names
+a YAML file holding only the keys to change, and it is merged over the config before anything
+is checked:
+
+- mappings merge key by key, at any depth;
+- a list, a value or `null` replaces what it is set over;
+- every rule applies to the result, and a path in either file is relative to the config
+  file's folder.
+
+```yaml
+# point the model at a GPU host, leaving the rest of config.yaml as it is
+components:
+  llms:
+    mistral_ollama:
+      base_url: "http://gpu-box:11434"
+```
+
+Nothing is merged unless the variable names a file: an overlay that loaded by being there
+could change what tier 2 hashes without anyone noticing. `config.docker.yaml` is the
+[compose stack's](#deployment): it sets only where Ollama and Qdrant are on the stack's
+network, which tier 2 does not hash, so `rag-eval check` gives the same answer with it.
+
+No credential belongs in a config file. Anywhere in `components`, a key named like one is
+refused at load, without its value in the message:
+
+- `api_key`, `apikey`, `token`, `password`, `secret`, `authorization` or
+  `proxy_authorization`;
+- or a name ending in `_api_key`, `_apikey`, `_token`, `_password` or `_secret`;
+- in any case, with `-` read as `_`, so a `default_headers` entry such as `X-API-Key` or
+  `Authorization` counts.
+
+The rule reads names, never values, so it is a backstop and not a scanner: a secret under
+another name still loads. `.env.example` lists the variables a shell sets: copy it to `.env`
+(gitignored), fill it in, and load it with `set -a; . ./.env; set +a`. rag_qa never reads
+either file.
 
 ### Hosted fallback
 
@@ -528,7 +740,9 @@ by default, and while it is off nothing leaves this machine.
   and `include_reasoning: false` keep its reasoning short and out of the reply. An entry of
   your own must be on `langchain_openai.ChatOpenAI`, with a `base_url`, `max_retries: 0` and
   a `timeout`, which the config's load checks: the OpenAI SDK would otherwise retry twice on
-  its own, hiding a dead provider for minutes.
+  its own, hiding a dead provider for minutes. Its `base_url` must be `https`, or `http` to
+  this machine (`localhost`, `127.0.0.1`, `::1`), and hold no user or password: the provider
+  gets the key and every question's chunks.
 - **What it never does.** Tier 2 never uses it: `rag-eval generate` measures the model
   `pipeline.query.llm` names. And with a fallback set, Ollama is not asked at start-up
   whether it has the model, so a model that was never pulled shows at the first answer.
@@ -565,12 +779,14 @@ complete. To serve it again without re-ingesting, point the alias at it (here at
 `rag_qa--gen-20261017T120000123456Z-1a2b3c4d`):
 
 ```bash
+set -a; . ./.env; set +a     # RAG_QDRANT_API_KEY, which the stack's Qdrant requires
 curl -s -X POST 127.0.0.1:6333/collections/aliases -H 'content-type: application/json' \
-     -d '{"actions": [{"create_alias": {"collection_name": "rag_qa--gen-20261017T120000123456Z-1a2b3c4d", "alias_name": "rag_qa"}}]}'
+     -H "api-key: $RAG_QDRANT_API_KEY" -d '{"actions": [{"create_alias": {"collection_name": "rag_qa--gen-20261017T120000123456Z-1a2b3c4d", "alias_name": "rag_qa"}}]}'
 ```
 
 Or run `rag-ingest`, which publishes a new generation, and keeps the complete ones it finds
-when there is no alias. `curl -s 127.0.0.1:6333/aliases` shows where the alias points, and
+when there is no alias. With the same `-H "api-key: $RAG_QDRANT_API_KEY"`,
+`curl -s 127.0.0.1:6333/aliases` shows where the alias points, and
 `curl -s 127.0.0.1:6333/collections` lists the generations.
 
 ## Evaluation
@@ -709,7 +925,7 @@ compose stack pins, takes them and shows them on <http://127.0.0.1:16686>:
 
 ```bash
 docker run --rm -d --name jaeger -p 127.0.0.1:16686:16686 -p 127.0.0.1:4318:4318 \
-  jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17
+  jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run rag-serve
 ```
 
@@ -774,7 +990,7 @@ and staying quiet at each window (a second file evaluates every minute, to test 
 minutes the cause alerts wait), with the tools from the pinned images:
 
 ```bash
-PROMETHEUS=prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e
+PROMETHEUS=prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
 docker run --rm -v "$PWD/deploy/prometheus:/p:ro" --entrypoint promtool "$PROMETHEUS" test rules /p/rules.test.yml /p/rules.causes.test.yml
 ```
 
@@ -923,10 +1139,14 @@ stories/           the delivery board and a record of each change
 
 The test suite is hermetic: no Ollama, no model download, no network, and no Qdrant
 server: each test gets its own in-memory Qdrant. The few tests that only a real server can
-settle are marked `qdrant_server` and skipped unless `RAG_TEST_QDRANT_URL` names one:
+settle are marked `qdrant_server` and skipped unless `RAG_TEST_QDRANT_URL` names one. Give
+them a throwaway server, the image compose pins, with no key:
 
 ```bash
-RAG_TEST_QDRANT_URL=http://127.0.0.1:6333 uv run pytest -m qdrant_server
+docker run -d --rm --name qdrant-test -p 127.0.0.1:16333:6333 \
+  qdrant/qdrant:v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+RAG_TEST_QDRANT_URL=http://127.0.0.1:16333 uv run pytest -m qdrant_server
+docker stop qdrant-test
 ```
 
 Each works under a random collection name of its own, and removes it afterwards. CI
@@ -968,11 +1188,43 @@ that `git blame` can skip it. GitHub's blame view reads that file. For a local
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
+`check` also audits the `eval` extra, which tier 2's scoring installs, from the lock alone:
+
+```bash
+(
+  set -o pipefail
+  uv export --no-dev --extra eval --no-emit-project --no-hashes --frozen \
+    | grep -v "sys_platform == 'darwin'" | sed 's/^\(torch==[^ ;]*\)+cpu/\1/' > /tmp/audit-eval.txt &&
+  test -s /tmp/audit-eval.txt
+) && uv run --no-sync pip-audit --no-deps --disable-pip -r /tmp/audit-eval.txt   # + ci.yml's ignores
+```
+
+An ignore is allowed only for an advisory with no fixed release, with its reason and date
+beside it in `ci.yml`. There are two exceptions (STATUS.md, caveat 37), and both end on
+2027-01-20 at the latest: pypdf's, whose fixed releases change the chunks, and transformers',
+whose flaw is in a server command nothing here runs.
+
 CI's second job, `eval-retrieval`, starts Qdrant as a service, ingests the corpus into
-it, runs tier 1 against its floors, and runs the `qdrant_server` tests. It is CI's only
-job that downloads models: it fetches the two from Hugging Face and caches them, and on a
-cache hit it runs offline. When it is red and `check` is green, retrieval quality moved,
-not the code.
+it, runs tier 1 against its floors, and runs the `qdrant_server` tests. It downloads the
+two models from Hugging Face and caches them, and on a cache hit it runs offline. When it
+is red and `check` is green, retrieval quality moved, not the code.
+
+`deploy-config` checks Prometheus's and Alertmanager's files, runs the alert rules' tests
+([Alerts](#alerts)), and resolves `compose.yaml` with `.env.example`. `container` builds the
+image as compose does, runs it once as compose runs it (read-only, under another uid, behind
+an init: liveness `200`, the health check `healthy`, every log line JSON, `143` on a
+SIGTERM), then scans it and the repository with Trivy:
+
+- **Trivy runs as its release binary,** checked against the sha256 in `ci.yml`, never through
+  a third-party action;
+- **an advisory with a fixed release fails the job** unless `.trivyignore.yaml` states why it
+  stands, until its date.
+
+**Once a week,** on Mondays, the whole workflow runs on `main`, so an advisory published
+since the last pull request turns it red. That run also scans every pinned third-party image
+(`scan-images`), under the same rule: their dated ignores are `.trivyignore.images.yaml`'s, and
+an expiry means bumping the pin or stating again why it stands. `gh workflow run CI` runs it by
+hand.
 
 ## Roadmap
 

@@ -145,8 +145,10 @@ components:
     # its first token. Off: pipeline.query.fallback_llm below names nothing. When it
     # answers, the question and its retrieved chunks are sent to base_url, and the answer's
     # done event names this entry. It needs `uv sync --extra fallback`, and its API key in
-    # RAG_FALLBACK_API_KEY: never in this file, which refuses any key named *api_key.
-    # Tier 2 never uses it, and does not hash it.
+    # RAG_FALLBACK_API_KEY: never in this file, which refuses any key named like a credential
+    # (README, "Configuration"). base_url is https, or http to this machine, with no user or
+    # password in it: the provider gets the key and the chunks. Tier 2 never uses it, and
+    # does not hash it.
     # Groq's gpt-oss-120b is a reasoning model: reasoning_effort low keeps its reasoning
     # short, include_reasoning false (Groq's own parameter, hence extra_body) keeps it out
     # of the reply, and its reasoning tokens count against max_completion_tokens.
@@ -240,7 +242,10 @@ components:
     # timeout_s bounds each request. A request that gets no answer, or a 5xx, is tried up to
     # three times; after three failures in a row, Qdrant is not asked again for 30 s, and
     # every command and the API say so at once (NFR-6, DEC-21). deadline_s bounds all the
-    # attempts one retrieval makes, retries included: the API holds a lock throughout.
+    # attempts one retrieval makes, retries included: the API holds a lock throughout. Each
+    # request inside it is given what is left, never less than 1 s, from its connection to its
+    # last byte, so a retrieval waits for Qdrant at most deadline_s + 1 s, even for one that
+    # takes the request and never answers. Only the lookup of its host name is not counted.
     qdrant:
       _target_: rag_qa.vectorstore.QdrantStore
       url: "http://localhost:6333"

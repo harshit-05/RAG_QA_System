@@ -41,6 +41,7 @@ from rag_qa.ingest import (
     EXIT_CANNOT_START,
     EXIT_OK,
     EXIT_RUN_FAILED,
+    LOCK_FILE,
     IngestReport,
     discover_files,
     ingest,
@@ -56,7 +57,7 @@ from rag_qa.manifest import (
     spec_identity,
 )
 from rag_qa.schema import RagConfig
-from rag_qa.settings import ENV_DATA_PATH, ENV_VECTOR_STORE_PATH
+from rag_qa.settings import ENV_DATA_PATH, ENV_STATE_PATH, ENV_VECTOR_STORE_PATH
 from rag_qa.sparse import SPARSE_VERSION, Bm25Encoder
 from rag_qa.vectorstore import StoreError, StoreUnavailableError
 
@@ -948,6 +949,35 @@ def test_a_second_ingestion_exits_2_while_another_process_holds_the_lock(
         holder.kill()
         holder.wait()
     assert "another ingestion is running" in capsys.readouterr().err
+    assert not published(scratch.client)  # it never started
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write any file")
+@pytest.mark.parametrize("theirs", ["the lock file", "the state folder"])
+def test_a_state_this_user_may_not_write_exits_2_naming_the_file(
+    scratch: Scratch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, theirs: str
+) -> None:
+    # Caveat 33 (S3-9): under another uid, a lock file a container created was a
+    # PermissionError and a traceback to the host's CLI. A mode stands in for the other uid.
+    if theirs == "the lock file":
+        scratch.state.mkdir(parents=True)
+        blocked = named = scratch.state / LOCK_FILE
+        blocked.touch()
+        blocked.chmod(0o444)
+    else:
+        blocked = tmp_path / "theirs"
+        blocked.mkdir()
+        blocked.chmod(0o555)
+        monkeypatch.setenv(ENV_STATE_PATH, str(blocked / "var"))
+        named = blocked / "var" / LOCK_FILE
+    try:
+        assert scratch.main() == EXIT_CANNOT_START
+    finally:
+        blocked.chmod(0o755 if blocked.is_dir() else 0o644)
+    err = capsys.readouterr().err
+    assert f"cannot use {named}: permission denied" in err
+    assert "RAG_UID:RAG_GID" in err
+    assert "Traceback" not in err
     assert not published(scratch.client)  # it never started
 
 

@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Done 2026-10-26 (PR #28, awaiting its merge). Plan approved 2026-10-26 (below, "Plan"); on Opus 5.5 at max effort (Deviation). Built and committed on 2026-10-26 (`115e85a` … `2aef8d7`, then the live run's two fixes and the close-out record, `646e888`). The first review (2026-10-27, on `646e888`) found one defect, a refused read of the keys file that held every key closed, and three smaller things; the second (2026-10-27, on `bc2d892`) found no blocker and five things, among them a crash mid-ingest counted only once a client asked. The fixes are on the PR (`4a1a820`, `5caa9a7`). CI is green on `a6ed789`, the second review's record (run 40471130129: `check`, `deploy-config`, `eval-retrieval`). |
+| **Status** | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`; CI green on `main` after the merge, run 40479409911). Plan approved 2026-10-26 (below, "Plan"); on Opus 5.5 at max effort (Deviation). Built and committed on 2026-10-26 (`115e85a` … `2aef8d7`, then the live run's two fixes and the close-out record, `646e888`). The first review (2026-10-27, on `646e888`) found one defect, a refused read of the keys file that held every key closed, and three smaller things; the second (2026-10-27, on `bc2d892`) found no blocker and five things, among them a crash mid-ingest counted only once a client asked. The fixes are on the PR (`4a1a820`, `5caa9a7`). CI is green on `a6ed789`, the second review's record (run 40471130129: `check`, `deploy-config`, `eval-retrieval`). |
 | **Closes** | NFR-5; DEC-23; backlog: multi-user auth and rate limiting (API deployment hardening), request size and health-check load, statelessness |
 | **Depends on** | S3-7b (S3-7 was split in its plan, 2026-10-23) |
 | **Model** | fable (runs on Opus 5.5 at max effort while Fable is unavailable; record it under Deviation) |
@@ -379,6 +379,14 @@ included, in scratch copies of it (never in the repository). The maintainer's Qd
 touched, and no model ran. No blocker. Five things were fixed on the PR: a gap in what the
 alerts claim, a disclosure the docs ruled out, a race, a log gap, and a stale line in a later
 story.
+
+_Correction (S3-9's plan, 2026-10-27): the maintainer's Qdrant was touched._ At
+2026-10-26T19:45:33Z, inside this review's window, a run from this host published 7 points of
+the suite's fake embedder and `sample_corpus` over the live `rag_qa` alias. Its recovery deleted
+`rag_qa--gen-20261019T124332028607Z-5aadb820`. The committed suite cannot reach the server. This
+review's crash probe (fix 1: a process holding a job, then a fresh replica) most likely did,
+built on the suite's fake config without its in-memory client. The real generation was intact,
+and the maintainer points the alias back (STATUS.md, "Now"; caveat 43).
 
 **Reproduced as they were:**
 

@@ -36,7 +36,8 @@ Tier 2's ``corpus`` fingerprint uses the same walk.
 ``paths.state`` from start to finish. A second run with the same folder, from the CLI or
 the API, exits 2: "another ingestion is running". The lock is a file and the index is a
 Qdrant collection, so every writer of one alias must share the folder; a second checkout
-on the same host does not (STATUS.md caveat 36).
+on the same host does not (STATUS.md caveat 36). Sharing it, they share one uid too: a
+folder or lock file another user created exits 2 as well, naming the file (S3-9, caveat 33).
 
 **Error policy (S1-4, ISS-05, NFR-7).** Two kinds of failure, handled differently:
 
@@ -81,7 +82,7 @@ import re
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -435,6 +436,12 @@ class IngestionRunningError(Exception):
     """Another ingestion on this host holds the writer lock (DEC-17, DEC-19)."""
 
 
+class StateUnusableError(Exception):
+    """``paths.state``, or the writer lock in it, is not this process's to use: another user's
+    files, as when the host's CLI and a container run under different uids (S3-9, caveat 33).
+    Nothing was read or written."""
+
+
 class IndexInTheWayError(Exception):
     """Something in Qdrant takes the alias's name: a real collection named like it, or an
     alias of something else. ``rag-ingest`` never switches away from it or deletes it
@@ -457,9 +464,23 @@ def _writer_lock(state: Path) -> Iterator[None]:
     some other descriptor of the file never drops it. POSIX ``lockf`` locks belong to the
     process, so they fail on both counts (verified in S2-6). Closing the file releases the
     lock, and so does the process ending, however it ends.
+
+    The folder is created if missing. A folder or lock file this process may not write, which
+    another uid created, is :class:`StateUnusableError`, not a traceback (S3-9).
     """
     path = state / LOCK_FILE
-    with open(path, "a") as lock:  # "a": created if missing, never truncated
+    with ExitStack() as stack:
+        # Only the folder and the open are judged here: a PermissionError from the run the
+        # lock guards is that run's own, and propagates as it is.
+        try:
+            state.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(open(path, "a"))  # "a": created if missing, not emptied
+        except PermissionError:
+            raise StateUnusableError(
+                f"cannot use {path}: permission denied. Every process that writes this index "
+                f"must run as the same user, since they share this folder; in the compose "
+                f'stack the app runs as RAG_UID:RAG_GID from .env (README, "Deployment").'
+            ) from None
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -976,9 +997,9 @@ def ingest(
     ``on_locked`` is called once the run holds the writer lock, before it changes anything:
     the API's job is "running" from then on (S3-8).
     Raises ``FileNotFoundError`` (no corpus folder), :class:`CorpusUnreadableError`,
-    :class:`IndexInTheWayError`, :class:`IngestionRunningError`, :class:`ConfigError` and
-    :class:`~rag_qa.vectorstore.StoreUnavailableError` (Qdrant cannot be used, at any
-    point) with nothing published. Any other exception propagates, also with nothing
+    :class:`IndexInTheWayError`, :class:`IngestionRunningError`, :class:`StateUnusableError`,
+    :class:`ConfigError` and :class:`~rag_qa.vectorstore.StoreUnavailableError` (Qdrant cannot
+    be used, at any point) with nothing published. Any other exception propagates, also with nothing
     published. While tracing is on, the run is a ``rag.ingest`` span (the module docstring).
     """
     with tracing.span(tracing.INGEST, {tracing.INGEST_REBUILD: rebuild}) as span:
@@ -1029,7 +1050,6 @@ def _ingest(
             f"{store.where} {blocked}. rag-ingest never switches away from it or deletes "
             f"it: remove it in Qdrant yourself, or set RAG_QDRANT_COLLECTION to another name."
         )
-    config.paths.state.mkdir(parents=True, exist_ok=True)
     with _writer_lock(config.paths.state):
         if on_locked is not None:
             on_locked()
@@ -1063,7 +1083,8 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Exit status: 0 the index matches the corpus; 1 a document or folder could "
         "not be read (an update keeps their previous chunks), nothing was indexed, or an "
         "unexpected error (shown with a traceback); 2 could not start (configuration or "
-        "usage error, another ingestion is running, or something in the alias's way), or "
+        "usage error, another ingestion is running, a state folder this user may not write, "
+        "or something in the alias's way), or "
         "Qdrant could not be used, which publishes nothing.",
     )
     parser.add_argument(
@@ -1149,6 +1170,7 @@ def _run(args: argparse.Namespace) -> int:
         CorpusUnreadableError,
         IndexInTheWayError,
         IngestionRunningError,
+        StateUnusableError,
         StoreUnavailableError,
     ) as e:
         print(f"Error: {e}", file=sys.stderr)

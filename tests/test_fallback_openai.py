@@ -1,11 +1,11 @@
 """The hosted fallback's real client (S3-6, DEC-21), where the ``fallback`` extra is installed.
 
-CI installs no extra, so this whole module is skipped there; it runs after
-``uv sync --extra fallback``. A real ``ChatOpenAI``, built by
-:func:`rag_qa.components.build_fallback_llm` from the committed ``groq_fallback`` entry, talks
-to an httpx2 ``MockTransport`` standing in for the provider. So the tests see what it sends
-(the key, the payload), how it streams, how its errors are classified, and that the key
-never leaves through a message, an event or a repr.
+The suite's own environment has no extra, so this whole module is skipped there. CI's check job
+runs it in a step of its own, as ``uv run --extra fallback pytest`` does here (S3-9). A real
+``ChatOpenAI``, built by :func:`rag_qa.components.build_fallback_llm` from the committed
+``groq_fallback`` entry, talks to an httpx2 ``MockTransport`` standing in for the provider. So
+the tests see what it sends (the key, the payload), how it streams, how its errors are
+classified, and that the key never leaves through a message, an event or a repr.
 """
 
 import asyncio
@@ -222,7 +222,8 @@ def test_the_fallback_streams_the_answer_and_sends_what_the_entry_says(
     assert sent["max_completion_tokens"] == 1024 and "max_tokens" not in sent
     assert sent["reasoning_effort"] == "low"
     assert sent["include_reasoning"] is False  # Groq's own, through extra_body
-    assert "stream_options" not in sent  # a custom base_url: no usage chunk asked for
+    # stream_usage: true asks for the token counts, which a custom base_url leaves off (S3-7).
+    assert sent["stream_options"] == {"include_usage": True}
 
 
 def test_a_refused_key_is_the_answer_s_error_and_names_the_variable_never_the_key(

@@ -1,0 +1,26 @@
+# config.docker.yaml — the compose stack's overlay (SRS §8.3, DEC-24, S3-9).
+#
+# compose.yaml's app names this file in RAG_CONFIG_OVERLAY, and config.py merges it over
+# config.yaml before validating: mappings merge key by key, lists and scalars replace, and
+# paths resolve against config.yaml's folder. Nothing else loads it; a host command reads
+# config.yaml alone unless RAG_CONFIG_OVERLAY names this file.
+#
+# It says only where the services are on the stack's network. Neither key is hashed into
+# tier 2's fingerprint (base_url is a runtime key, and the store's url is never hashed), so
+# `rag-eval check` answers the same with it as without (tests/test_eval_gate.py).
+#
+# The app reads it once, at start. A file bind-mounted on its own keeps the inode it had when
+# the container was created, so after an edit recreate the app:
+#     docker compose up -d --force-recreate app
+
+components:
+  llms:
+    mistral_ollama:
+      base_url: "http://ollama:11434"
+    phi3_ollama:
+      base_url: "http://ollama:11434"
+    qwen2_ollama:
+      base_url: "http://ollama:11434"
+  vector_stores:
+    qdrant:
+      url: "http://qdrant:6333"

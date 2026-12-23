@@ -21,6 +21,7 @@ copies. A caller mutating what it got back cannot reach the config.
 """
 
 import difflib
+import ipaddress
 import math
 import re
 import string
@@ -28,6 +29,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -121,11 +123,40 @@ def iter_keys(
             yield from iter_keys(item, matches, f"{path}[{index}]")
 
 
-def is_api_key(name: Any) -> bool:
-    """Whether a config key names an API key: ``api_key``, or ``…_api_key``, in any case."""
-    return isinstance(name, str) and (
-        name.lower() == "api_key" or name.lower().endswith("_api_key")
-    )
+#: Config keys that name a credential, once lower-cased with ``-`` read as ``_`` (S3-6, S3-9):
+#: what a key, a header or a client option holding a secret is called.
+CREDENTIAL_NAMES: Final = frozenset(
+    {"api_key", "apikey", "authorization", "proxy_authorization", "token", "password", "secret"}
+)
+#: The endings of such names: ``openai_api_key``, ``x-api-key``, ``hf_token``, ``client_secret``.
+CREDENTIAL_SUFFIXES: Final = ("_api_key", "_apikey", "_token", "_password", "_secret")
+
+
+def is_credential(name: Any) -> bool:
+    """Whether a config key names a credential: one of :data:`CREDENTIAL_NAMES`, or a name
+    ending in one of :data:`CREDENTIAL_SUFFIXES`, in any case and with ``-`` read as ``_``, so
+    ``default_headers: {X-API-Key: …}`` and ``{Authorization: …}`` count. By name only: no
+    value is inspected, so the rule is a backstop, not a scanner (README, "Configuration")."""
+    if not isinstance(name, str):
+        return False
+    normal = name.lower().replace("-", "_")
+    return normal in CREDENTIAL_NAMES or normal.endswith(CREDENTIAL_SUFFIXES)
+
+
+def is_loopback(host: str) -> bool:
+    """Whether ``host``, a name or an address with no port, is this machine itself.
+
+    ``localhost`` and every loopback address (``127.0.0.0/8``, ``::1``). Any other name is
+    not, even one that resolves to loopback today: without a token, the server must never
+    listen on, or answer to, a name someone else's DNS controls (DEC-18). Here, beside the
+    config's rules, since the hosted fallback's address needs it too (S3-9).
+    """
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class _Strict(BaseModel):
@@ -455,19 +486,21 @@ class Components(_Strict):
                 yield kind, name, spec
 
     @model_validator(mode="after")
-    def check_api_keys(self) -> "Components":
-        """No component may hold an API key (§9; DEC-21, S3-6): a key named ``api_key``, or
-        ending in ``_api_key``, in any case and at any depth, of any kind. A config file is
-        committed; a key comes from the environment only. Its value is never repeated."""
+    def check_credentials(self) -> "Components":
+        """No component may hold a credential (§9; DEC-21, S3-6; S3-9): a key that
+        :func:`is_credential` names, at any depth, of any kind. A config file is committed,
+        and an overlay brings in configs from deployments; a key comes from the environment
+        only. Its value is never repeated."""
         found = [
             f"{kind}.{name}.{where}"
             for kind, name, spec in self._specs()
-            for where, _ in iter_keys(spec, is_api_key)
+            for where, _ in iter_keys(spec, is_credential)
         ]
         if found:
             raise ValueError(
-                f"{', '.join(found)}: an API key in a config file would be committed with it. "
-                f"Keys come from the environment only: the hosted fallback's from "
+                f"{', '.join(found)}: a credential in a config file would be committed with it "
+                f"(an API key, a token, a password, a secret or an Authorization header, by "
+                f"its name). Keys come from the environment only: the hosted fallback's from "
                 f"RAG_FALLBACK_API_KEY, Qdrant's from RAG_QDRANT_API_KEY. Remove it here"
             )
         return self
@@ -821,6 +854,35 @@ _SLOT_KINDS = {
 FALLBACK_TARGET: Final = "langchain_openai.ChatOpenAI"
 
 
+def fallback_address_problem(base_url: str) -> str | None:
+    """Why the hosted fallback may not use ``base_url``, or ``None`` (S3-9).
+
+    It receives ``RAG_FALLBACK_API_KEY`` and every question's retrieved chunks, so it is
+    ``https``, unless its host is this machine (a local OpenAI-compatible server), and the
+    address carries no user or password, which would be a credential in the config. The
+    message never repeats the address, which could hold one.
+    """
+    try:
+        parts = urlsplit(base_url.strip())
+        host = parts.hostname or ""
+    except ValueError:  # a malformed IPv6 literal or port
+        return "its base_url is not a URL: give the provider's https address"
+    if parts.username is not None or parts.password is not None:
+        return (
+            "its base_url carries a user or a password: that is a credential in a config "
+            "file. The key comes from RAG_FALLBACK_API_KEY only"
+        )
+    if parts.scheme == "https" and host:
+        return None
+    if parts.scheme == "http" and is_loopback(host):
+        return None
+    return (
+        f"its base_url is not https ({parts.scheme or 'no scheme'}, to {host or 'no host'}): "
+        f"the fallback's key and the retrieved chunks would cross the network in clear. Use "
+        f"https, or http to this machine (localhost, 127.0.0.1, ::1)"
+    )
+
+
 class RagConfig(_Strict):
     """A validated, frozen config. Build one with :func:`rag_qa.config.load_config`."""
 
@@ -973,6 +1035,8 @@ class RagConfig(_Strict):
                 "it states no base_url: the provider's address, where the question and its "
                 "retrieved chunks are sent when it answers"
             )
+        elif (problem := fallback_address_problem(base_url)) is not None:
+            problems.append(problem)
         retries = spec.get("max_retries")
         if not isinstance(retries, int) or isinstance(retries, bool) or retries != 0:
             problems.append(
