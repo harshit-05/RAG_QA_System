@@ -2133,6 +2133,7 @@ source = { editable = "." }
 dependencies = [
     { name = "docx2txt" },
     { name = "fastapi" },
+    { name = "httpcore" },
     { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-huggingface" },
@@ -2186,6 +2187,7 @@ dev = [
 requires-dist = [
     { name = "docx2txt", specifier = ">=0.9" },
     { name = "fastapi", specifier = ">=0.143" },
+    { name = "httpcore", specifier = ">=1.0.9" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "instructor", marker = "extra == 'eval'", specifier = ">=1.17" },
     { name = "langchain-core", specifier = ">=1,<2" },

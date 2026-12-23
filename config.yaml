@@ -243,8 +243,9 @@ components:
     # three times; after three failures in a row, Qdrant is not asked again for 30 s, and
     # every command and the API say so at once (NFR-6, DEC-21). deadline_s bounds all the
     # attempts one retrieval makes, retries included: the API holds a lock throughout. Each
-    # request inside it is given what is left, never less than 1 s, so a retrieval ends
-    # within deadline_s + 1 s even against a Qdrant that takes the request and never answers.
+    # request inside it is given what is left, never less than 1 s, from its connection to its
+    # last byte, so a retrieval waits for Qdrant at most deadline_s + 1 s, even for one that
+    # takes the request and never answers. Only the lookup of its host name is not counted.
     qdrant:
       _target_: rag_qa.vectorstore.QdrantStore
       url: "http://localhost:6333"

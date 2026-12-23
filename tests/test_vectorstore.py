@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 
+import httpcore
 import httpx
 import pytest
 from conftest import COLLECTION, generations, live_generation, metadata
@@ -1347,6 +1348,7 @@ def test_inside_a_deadline_each_request_gets_what_is_left_and_no_less_than_the_f
     with resilience.deadline(0.2):
         bounded(aliases(), send)
     assert seen[-1] == dict.fromkeys(OWN_TIMEOUT, vectorstore.REQUEST_FLOOR_S)
+    assert vectorstore._REQUEST_ENDS.get() is None  # each request's end goes with it
 
 
 def test_a_request_with_no_timeout_of_its_own_ends_with_the_deadline() -> None:
@@ -1382,5 +1384,168 @@ def test_a_healthy_read_late_in_a_slow_retrieval_still_succeeds() -> None:
             store = QdrantStore(url=url, collection=COLLECTION, client=client)
             with resilience.deadline(0.05):
                 assert store.alias_target() is None
+        finally:
+            client.close()
+
+
+# ---- one end for the whole request (S3-9's first review) ------------------------------------
+
+
+@contextmanager
+def trickling_server(opening: bytes) -> Iterator[str]:
+    """A server that sends ``opening``, then a byte every 0.1 s for 6 s: each byte restarts
+    httpx's read timeout, so only an end for the whole request stops it."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.1)
+    stop = threading.Event()
+
+    def trickle(connection: socket.socket) -> None:
+        with connection:
+            try:
+                connection.recv(65536)
+                connection.sendall(opening)
+                for _ in range(60):
+                    if stop.wait(0.1):
+                        return
+                    connection.sendall(b"x")
+            except OSError:  # the client gave up, as it should
+                return
+
+    def take() -> None:
+        while not stop.is_set():
+            try:
+                connection = listener.accept()[0]
+            except TimeoutError:
+                continue
+            threading.Thread(target=trickle, args=(connection,), daemon=True).start()
+
+    thread = threading.Thread(target=take, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        stop.set()
+        thread.join()
+        listener.close()
+
+
+def alias_read_s(url: str, deadline_s: float) -> float:
+    """Seconds an alias read takes to fail inside a deadline, through the real ``connect``."""
+    client = REAL_CONNECT(url, None, 10)
+    store = QdrantStore(
+        url=url, collection=COLLECTION, timeout_s=10, deadline_s=deadline_s, client=client
+    )
+    started = time.monotonic()
+    try:
+        with (
+            resilience.deadline(deadline_s),
+            pytest.raises(StoreUnavailableError, match="did not answer|ConnectTimeout"),
+        ):
+            store.alias_target()
+    finally:
+        client.close()
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [b"HTTP/1.1 200 OK\r\nX-Slow: ", b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"],
+    ids=["headers", "body"],
+)
+def test_an_answer_sent_a_byte_at_a_time_ends_with_the_deadline(opening: bytes) -> None:
+    with trickling_server(opening) as url:
+        assert alias_read_s(url, 1) < 1 + vectorstore.REQUEST_FLOOR_S + 0.5
+
+
+def test_an_environment_s_proxy_is_held_to_the_deadline_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # httpx keeps a proxy's connections in a pool of their own.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with trickling_server(b"HTTP/1.1 200 OK\r\nX-Slow: ") as proxy:
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+        monkeypatch.setenv("http_proxy", proxy)
+        assert alias_read_s("http://qdrant.test:6333", 1) < 1 + vectorstore.REQUEST_FLOOR_S + 0.5
+
+
+def test_a_tls_handshake_never_answered_ends_with_the_deadline() -> None:
+    with silent_server() as url:
+        elapsed = alias_read_s(url.replace("http://", "https://"), 1)
+    assert elapsed < 1 + vectorstore.REQUEST_FLOOR_S + 0.5
+
+
+def test_a_slow_connect_leaves_the_read_only_what_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each phase had the whole of what was left: 1.8 s to connect, then 2 s more to read.
+    create_connection = socket.create_connection
+
+    def slow(*args: Any, **kwargs: Any) -> socket.socket:
+        time.sleep(1.8)
+        return create_connection(*args, **kwargs)
+
+    with silent_server() as url:
+        monkeypatch.setattr(socket, "create_connection", slow)
+        assert alias_read_s(url, 2) < 2 + vectorstore.REQUEST_FLOOR_S
+
+
+def test_a_host_s_addresses_share_what_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    # socket.create_connection gives every address the whole timeout. A dead first one must
+    # neither double the wait nor use up the second one's turn.
+    tried: list[tuple[str, float]] = []
+
+    class Inner(httpcore.NetworkBackend):
+        def connect_tcp(
+            self, host: str, port: int, timeout: float | None = None, *args: Any, **kwargs: Any
+        ) -> httpcore.NetworkStream:
+            assert timeout is not None
+            tried.append((host, timeout))
+            if host == "192.0.2.1":
+                time.sleep(timeout)
+                raise httpcore.ConnectTimeout("timed out")
+            return httpcore.NetworkStream()
+
+    found = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, 6333))
+        for host in ("192.0.2.1", "192.0.2.2")
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: found)
+    backend = vectorstore._BoundedBackend(Inner())
+
+    def send(request: httpx.Request) -> httpx.Response:
+        backend.connect_tcp("qdrant.test", 6333, timeout=10)
+        return httpx.Response(200)
+
+    with resilience.deadline(1.2):
+        vectorstore.within_deadline(10)(httpx.Request("GET", "http://qdrant.test:6333/"), send)
+    assert [host for host, _ in tried] == ["192.0.2.1", "192.0.2.2"]
+    assert tried[0][1] == pytest.approx(0.6, abs=0.1)
+    assert tried[1][1] == pytest.approx(0.6, abs=0.1)
+
+
+def test_a_name_that_does_not_resolve_is_qdrant_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unknown(*args: Any, **kwargs: Any) -> Any:
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+    monkeypatch.setattr(resilience, "backoff_s", lambda attempt: 0.0)
+    url = "http://qdrant.test:6333"
+    client = REAL_CONNECT(url, None, 10)
+    store = QdrantStore(url=url, collection=COLLECTION, client=client)
+    try:
+        with resilience.deadline(5), pytest.raises(StoreUnavailableError, match="cannot use"):
+            store.alias_target()
+    finally:
+        client.close()
+    assert store.breaker.state == "open"  # three failed connections, each counted
+
+
+def test_outside_a_deadline_the_network_backend_changes_nothing() -> None:
+    body = json.dumps({"result": {"aliases": []}, "status": "ok", "time": 0}).encode()
+    with answering(200, "application/json", body) as url:
+        client = REAL_CONNECT(url, None, 10)
+        try:
+            assert QdrantStore(url=url, collection=COLLECTION, client=client).alias_target() is None
         finally:
             client.close()

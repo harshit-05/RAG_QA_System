@@ -452,11 +452,16 @@ class Serving:
     async def _current(self) -> str | None | StoreError:
         """The alias's target now, read in a thread (a request with a timeout must not hold
         the event loop), or the error that stopped it being read. The attempts share one
-        retrieval's budget, ``deadline_s``, whose context the thread copies: a Qdrant that
-        takes the request and never answers cost a question 30.8 s before (S3-9's drill)."""
-        try:
+        retrieval's budget, ``deadline_s``: a Qdrant that takes the request and never answers
+        cost a question 30.8 s before (S3-9's drill). The budget starts in the thread, since a
+        wait for a free one is no fault of Qdrant's (S3-9's first review)."""
+
+        def read() -> str | None:
             with resilience.deadline(self.store.deadline_s):
-                return await asyncio.to_thread(live_generation, self.store)
+                return live_generation(self.store)
+
+        try:
+            return await asyncio.to_thread(read)
         except StoreError as e:
             return e
 

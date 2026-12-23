@@ -59,9 +59,10 @@ attempt through :attr:`QdrantStore.breaker`, which refuses every attempt for a w
 three in a row have failed. A retrieval's attempts share one deadline,
 :attr:`QdrantStore.deadline_s`, since the API holds its retrieval lock throughout
 (:mod:`rag_qa.resilience`), and each request inside it is given only what is left, at least
-:data:`REQUEST_FLOOR_S` (:func:`within_deadline`, S3-9). So a retrieval ends within
-``deadline_s`` plus that floor, whatever Qdrant does. What a repeat counts as done, checked on
-Qdrant 1.19.2:
+:data:`REQUEST_FLOOR_S`, from its connection to its last byte (:func:`within_deadline`, S3-9).
+So a retrieval waits for Qdrant at most ``deadline_s`` plus that floor, whatever Qdrant does;
+only a host name's lookup, which takes no timeout, is outside it. What a repeat counts as done,
+checked on Qdrant 1.19.2:
 
 - reads, upserts (uuid5 IDs, so a repeat writes the same points), the ``complete`` flag (a
   merge) and the alias switch (a delete and a create in one request) are repeated as they
@@ -78,14 +79,19 @@ import json
 import math
 import re
 import secrets
-from collections.abc import Callable, Iterator, Mapping, Sequence
+import socket
+import ssl
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final
 
-from httpx import Request, Response
+import httpcore
+from httpx import Client, Request, Response
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -145,6 +151,9 @@ CUT_MARGIN: Final = 10
 #: answers in milliseconds then still succeeds late in a slow retrieval, as under caveat 26's
 #: CPU contention, and a deadline bounds a retrieval at ``deadline_s`` plus this (S3-9).
 REQUEST_FLOOR_S: Final = 1
+#: When the request being sent must end, by ``time.monotonic()``; ``None`` outside a deadline.
+#: Set by :func:`within_deadline` and read by :class:`_BoundedBackend`, in the same thread.
+_REQUEST_ENDS: ContextVar[float | None] = ContextVar("request_ends", default=None)
 
 
 class StoreError(Exception):
@@ -177,6 +186,7 @@ def connect(url: str, api_key: SecretStr | None, timeout_s: float) -> QdrantClie
         check_compatibility=False,
     )
     client.http.client.add_middleware(within_deadline(timeout_s))
+    _bound_operations(client.http.client._client)
     return client
 
 
@@ -189,10 +199,15 @@ def within_deadline(
     timeout of their own, so inside a retrieval each attempt could run the client's whole
     ``timeout_s``, past ``deadline_s`` (20.2 s under a 15 s deadline, against a Qdrant that
     accepts and never answers: the backlog line). Inside a :func:`~rag_qa.resilience.deadline`
-    this sets every request's timeout to what is left of it, but never less than
-    :data:`REQUEST_FLOOR_S` nor more than ``timeout_s``; outside one it changes nothing. httpx
-    takes a request's timeouts from its ``timeout`` extension (``httpx/_client.py``), which
-    ``build_request`` has set to the client's own by the time a middleware sees it.
+    this gives every request what is left of it, but never less than :data:`REQUEST_FLOOR_S`
+    nor more than ``timeout_s``; outside one it changes nothing. httpx takes a request's
+    timeouts from its ``timeout`` extension (``httpx/_client.py``), which ``build_request`` has
+    set to the client's own by the time a middleware sees it.
+
+    Those timeouts are per phase, and the read's starts again with every piece received, so
+    alone they bound no request: a slow connection left the read a full timeout more, and an
+    answer sent a byte at a time never ended (S3-9's first review). So this also sets the one
+    time the request must end by, which :class:`_BoundedBackend` holds each operation to.
     """
 
     def middleware(request: Request, call_next: Callable[[Request], Response]) -> Response:
@@ -203,9 +218,121 @@ def within_deadline(
                 **request.extensions,
                 "timeout": {"connect": bound, "read": bound, "write": bound, "pool": bound},
             }
-        return call_next(request)
+        ends = _REQUEST_ENDS.set(None if left is None else time.monotonic() + bound)
+        try:
+            return call_next(request)
+        finally:
+            _REQUEST_ENDS.reset(ends)
 
     return middleware
+
+
+def _within_request(timeout: float | None, expired: type[Exception]) -> float | None:
+    """``timeout``, or what is left of the request being sent when that is less. Raises
+    ``expired``, the operation's own timeout error, when nothing is left."""
+    ends = _REQUEST_ENDS.get()
+    if ends is None:
+        return timeout
+    left = ends - time.monotonic()
+    if left <= 0:
+        raise expired("the time for the whole request has passed")
+    return left if timeout is None else min(timeout, left)
+
+
+class _BoundedStream(httpcore.NetworkStream):
+    """A connection whose every operation ends by the request's own end (:func:`_within_request`).
+    One connection serves many requests, so the end is looked up at each operation."""
+
+    def __init__(self, stream: httpcore.NetworkStream) -> None:
+        self._stream = stream
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, _within_request(timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        # httpcore's own loop gives each partial send this timeout. A request inside a deadline
+        # is a few KB, which the socket's buffer takes in one.
+        self._stream.write(buffer, _within_request(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        left = _within_request(timeout, httpcore.ConnectTimeout)
+        return _BoundedStream(self._stream.start_tls(ssl_context, server_hostname, left))
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+class _BoundedBackend(httpcore.NetworkBackend):
+    """httpcore's network backend, held to the end :func:`within_deadline` set for the request.
+    Outside a deadline it passes everything through."""
+
+    def __init__(self, backend: httpcore.NetworkBackend) -> None:
+        self._backend = backend
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        """Connect to ``host``. Inside a deadline its addresses are tried in turn, each with an
+        equal share of what is left: ``socket.create_connection`` would give each the whole."""
+
+        def connect_to(address: str, timeout: float | None) -> httpcore.NetworkStream:
+            return _BoundedStream(
+                self._backend.connect_tcp(address, port, timeout, local_address, socket_options)
+            )
+
+        if _REQUEST_ENDS.get() is None:
+            return connect_to(host, timeout)
+        try:
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as e:
+            raise httpcore.ConnectError(str(e)) from e
+        addresses = list(dict.fromkeys(str(entry[4][0]) for entry in found))
+        for waiting, address in zip(range(len(addresses), 1, -1), addresses, strict=False):
+            left = _within_request(timeout, httpcore.ConnectTimeout)
+            try:
+                return connect_to(address, None if left is None else left / waiting)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                continue
+        return connect_to(addresses[-1], _within_request(timeout, httpcore.ConnectTimeout))
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        left = _within_request(timeout, httpcore.ConnectTimeout)
+        return _BoundedStream(self._backend.connect_unix_socket(path, left, socket_options))
+
+    def sleep(self, seconds: float) -> None:
+        self._backend.sleep(seconds)
+
+
+def _bound_operations(http: Client) -> None:
+    """Put :class:`_BoundedBackend` under ``http``'s connection pools, a proxy's from the
+    environment included.
+
+    httpx 0.28.1 has no public way to name a network backend, and a transport of our own would
+    drop the environment's proxies, so this reaches into its pools. A release that renames them
+    fails here, at the first :func:`connect`, never silently.
+    """
+    for transport in (http._transport, *http._mounts.values()):
+        if transport is not None:  # None: a host the environment's NO_PROXY names
+            pool: Any = transport._pool  # type: ignore[attr-defined]
+            pool._network_backend = _BoundedBackend(pool._network_backend)
 
 
 class QdrantStore:

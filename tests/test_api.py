@@ -24,6 +24,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -1693,6 +1694,29 @@ def test_a_hung_qdrant_costs_a_refresh_one_read_within_one_retrieval_s_budget(
     assert response.json()["detail"] == api_state.UNAVAILABLE
     (left,) = budgets  # one read: it is not made again under the reopen lock
     assert left is not None and 0 < left <= 0.3
+
+
+def test_a_wait_for_a_worker_thread_does_not_count_against_qdrant(
+    scratch_config: RagConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Retrievals whose clients left hold a thread each while they wait for the lock. With the
+    # pool full past the deadline, the alias read began with no time left and was never sent:
+    # a healthy Qdrant became "could not be opened" (S3-9's first review).
+    ingest(scratch_config)
+    with serve(scratch_config, tmp_path) as (_, serving):
+        served = serving.served
+        assert served.ready
+        monkeypatch.setattr(serving.store, "deadline_s", 0.3)
+
+        async def refresh_behind_a_full_pool() -> None:
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            busy = loop.run_in_executor(None, time.sleep, 0.6)
+            await serving.refresh()
+            await busy
+
+        asyncio.run(refresh_behind_a_full_pool())
+        assert serving.served is served
 
 
 def test_a_reopen_gets_one_retrieval_s_budget_from_when_it_holds_the_lock(

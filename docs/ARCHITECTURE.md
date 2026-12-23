@@ -2062,7 +2062,7 @@ NFR-4 and the whole of ยง2.4.
 | NFR-2, time to first token | 2 s is out of reach on CPU (ADR-016) | revised by DEC-27; S3-7 measures (a), and missed it; S3-11's stage 2 takes its levers; S3-11 and S3-11b report (b) | (a) the `sources` p95 over the golden questions, model idle; (b) the TTFT p95 here and on a T4 |
 | NFR-3, ingestion throughput | undocumented | S3-7: `rag-ingest` reports it | a `--rebuild` into a scratch collection; README's table |
 | NFR-4, incremental upsert | embedding is incremental (S2-6), but FAISS rewrites the index whole | S3-2: unchanged points copied, the changed documents' chunks upserted | a second `rag-ingest` embeds nothing; a one-file change embeds that file only |
-| NFR-5, a stateless query tier | jobs in memory, the index in process | S3-8: job records in SQLite, the alias resolved per request; S3-9: two replicas behind Caddy | S3-8's two-instance test; `--scale app=2` |
+| NFR-5, a stateless query tier | jobs in memory, the index in process | S3-8: job records in SQLite, the alias resolved per request; S3-9: two replicas behind Caddy | S3-8's two-instance test; `RAG_APP_REPLICAS=2` |
 | NFR-6, timeouts, retries, breakers | none | S3-6 | Ollama stopped: exit 2 within seconds, or a 503 with `Retry-After` before the first byte; the fallback answering when one is configured |
 | NFR-10, logs and GenAI spans | log lines and `ttft_ms` only | S3-7 (logs, metrics), S3-7b (traces, alerts) | JSON log lines and the scrape (S3-7); an answer's and an ingest's traces in Jaeger, and `promtool test rules` (S3-7b) |
 | ยง7.1, a declared maximum file size | none | S3-4: `max_file_mb: 50` in `config.yaml` | a scratch file over the limit skipped and reported |
@@ -2493,7 +2493,13 @@ _As built in S3-6 (2026-10-22), from its approved plan (the story's "Plan", D1โ€
   changes. _S3-9's drill (2026-12-23):_ the API reads the alias before the retrieval, so a
   question against a paused Qdrant still took 30.8 s. That read, and the reopen after a
   switch, now have a `deadline_s` each (`Serving.refresh`), and a read that failed is not
-  made again under the reopen lock.
+  made again under the reopen lock. _S3-9's first review (2026-12-23):_ httpx's timeouts are per
+  phase, and the read's starts again with each piece received, so a slow connection or an
+  answer sent a byte at a time still ran past the bound. The middleware now sets one end for
+  the whole request, and a network backend under httpx's pools (`vectorstore._BoundedBackend`)
+  holds each socket operation to it, a host's addresses sharing what is left. A host name's
+  lookup takes no timeout and stays outside. The alias read's budget starts in its worker
+  thread, as the reopen's starts under its lock: a wait for a thread is not Qdrant's.
 - **Ollama's timeouts** are `client_kwargs.timeout: {connect: 5, read: 600, write: 30,
   pool: 30}`. A mapping of the four phases becomes httpx's `Timeout`, or openai's for a
   `langchain_openai` model, and the schema checks it at load (D7).
@@ -2954,6 +2960,7 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1โ€
   - `config.yaml` is mounted read-only over the image's copy.
   - TLS clients in the image trust certifi's bundle (`SSL_CERT_FILE`): the base has no CA store.
   - Qdrant serves no web UI and reports no usage; every service's log is capped.
+  - The replica count is `RAG_APP_REPLICAS` in `.env`, not `--scale`, which the next `up` drops.
 - **CI.** Every change to `ci.yml` needs gh's `workflow` scope (caveat 13).
   - **The `container` job:** buildx (`docker/setup-buildx-action` v4.4.1 and
     `docker/build-push-action` v7.4.0, by SHA, with GitHub's cache), no push; a smoke run;
