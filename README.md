@@ -530,10 +530,12 @@ the same uid.
 - **Each container's log is capped** at 50 MB (`docker compose logs` reads what is left), and
   Qdrant's usage statistics, which it sends its vendor by default, are off.
 - **A hung Qdrant** costs a question at most `deadline_s` + 1 s, 16 s, before its `503`: the
-  check of which index is live, before the retrieval, has that budget too.
+  check of which index is live, before the retrieval, has that budget too. It covers each
+  request from its connection to its last byte, but not the lookup of Qdrant's host name.
 
-**Two replicas,** `docker compose up -d --scale app=2`. Caddy finds the replicas through
-Docker's DNS every 5 s, and sends a new request to the one with the fewest open. A replica
+**Two replicas:** set `RAG_APP_REPLICAS=2` in `.env`, then `docker compose up -d`. Every later
+`up` keeps the count, an upgrade's included. Caddy finds the replicas through Docker's DNS
+every 5 s, and sends a new request to the one with the fewest open. A replica
 that refuses the connection, stopping or restarting, is passed over, and the request tried on
 another. Caddy 2.11 runs no health check of its own over replicas it discovers this way: a
 replica's liveness is the image's `HEALTHCHECK`, which `docker compose ps` shows. The limits

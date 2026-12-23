@@ -121,6 +121,14 @@ def test_caddy_balances_the_app_s_replicas_on_the_port_the_app_listens_on() -> N
     assert "flush_interval" not in code(CADDYFILE)
 
 
+def test_the_replica_count_is_a_setting_every_up_reads() -> None:
+    # `--scale app=2` holds for one command: the next plain `up`, an upgrade's, went back to
+    # one replica without a word (S3-9's first review).
+    assert APP["deploy"]["replicas"] == "${RAG_APP_REPLICAS:-1}"
+    readme = (REPO_ROOT / "README.md").read_text()
+    assert "--scale" not in code(COMPOSE_TEXT) + readme
+
+
 def test_caddy_s_body_limit_is_the_app_s() -> None:
     # "64KiB" is 65,536 bytes to Caddy's go-humanize; "64KB" would be 64,000.
     (size,) = re.findall(r"max_size (\S+)", CADDYFILE)
