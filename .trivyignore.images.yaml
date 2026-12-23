@@ -384,6 +384,11 @@ vulnerabilities:
       - "pkg:npm/source-map-js@1.2.1"
     statement: *qdrant-ui
     expired_at: 2027-01-20
+  - id: CVE-2026-139876
+    purls:
+      - "pkg:npm/axios@1.20.0"
+    statement: *qdrant-ui
+    expired_at: 2027-01-20
 
   # ---- ollama/ollama:0.22.1 -----------------------------------------------------------------
   # The version on the maintainer's host, which the committed answers were generated with (tier 2).

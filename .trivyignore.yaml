@@ -7,7 +7,7 @@
 # CVE where it has one, so these are pip-audit's GHSA ids in ci.yml under another name.
 #
 # pypdf 6.19.0, caveat 37's exception (STATUS.md; DEC-24's row), which ends with S3-11b's bump
-# to 7.2.0 or later, or on 2027-01-20. Trivy rates ten of its nineteen advisories HIGH. Each
+# to 7.2.0 or later, or on 2027-01-20. Trivy rates eleven of its nineteen advisories HIGH. Each
 # is a denial of service through a hostile PDF in corpus/, which the operator alone fills;
 # nothing uploads into it. The fixed releases extract the corpus differently (7 of the 25
 # golden contexts change), so the bump rides S3-11b's one tier-2 re-run, with
@@ -85,6 +85,13 @@ vulnerabilities:
     statement: >-
       Memory for xref streams of many declared entries (any read), through a hostile PDF
       in corpus/ only. Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
+    expired_at: 2027-01-20
+  - id: CVE-2026-150312  # GHSA-vxwm-8m4v-3m2w
+    purls:
+      - pkg:pypi/pypdf@6.19.0
+    statement: >-
+      Memory for a large character map (extract_text), through a hostile PDF in corpus/ only.
+      Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
     expired_at: 2027-01-20
   - id: CVE-2026-145808  # GHSA-p9cj-vqc4-6qf6
     purls:

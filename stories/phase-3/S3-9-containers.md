@@ -435,6 +435,10 @@ with its own volumes, `var/`, ports and key; the live Qdrant was only read. Logs
   image ignores had expired (2026-12-01), and 44 new advisories had `main`'s own Audit step
   failing. So Caddy, Prometheus, Alertmanager, Jaeger and Debian were bumped, and 13 more locked
   packages.
+- **The two scanners learn of an advisory on different days.** pip-audit knew pypdf's
+  GHSA-vxwm-8m4v-3m2w on 2026-12-23, and Trivy's database gained it (CVE-2026-150312) only after the
+  local scan, so the PR's first `container` run failed on it. It is one of caveat 37's nineteen; its
+  Trivy entry was added. An ignore in `ci.yml` for a HIGH advisory needs its twin at once.
 - **CVE-2026-97044 is reachable in Caddy, and no release fixes it:** CertMagic converts every
   client's TLS server name with the slow function. `.trivyignore.images.yaml` says so.
 - **A killed replica stalls one request for about 4 s:** Caddy dials the dead address before it
