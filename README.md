@@ -511,8 +511,8 @@ the same uid.
   `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, an IP address) gets a certificate
   from Caddy's own CA, whose root is the file copied above. A public name gets one from
   Let's Encrypt, with ports 80 and 443 reachable from the internet.
-- **A hung Qdrant** costs a retrieval at most `deadline_s` + 1 s, 16 s, before the answer's
-  `503`.
+- **A hung Qdrant** costs a question at most `deadline_s` + 1 s, 16 s, before its `503`: the
+  check of which index is live, before the retrieval, has that budget too.
 
 **Two replicas,** `docker compose up -d --scale app=2`. Caddy finds the replicas through
 Docker's DNS every 5 s, and sends a new request to the one with the fewest open. A replica

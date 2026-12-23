@@ -2490,7 +2490,10 @@ _As built in S3-6 (2026-10-22), from its approved plan (the story's "Plan", D1â€
   what is left, never under 1 s (`REQUEST_FLOOR_S`, the search's own floor, so a healthy
   read late in a slow retrieval still succeeds) nor over `timeout_s`. A retrieval ends
   within `deadline_s` + 1 s. Outside a deadline, the start-up check among them, nothing
-  changes.
+  changes. _S3-9's drill (2026-12-23):_ the API reads the alias before the retrieval, so a
+  question against a paused Qdrant still took 30.8 s. That read, and the reopen after a
+  switch, now have a `deadline_s` each (`Serving.refresh`), and a read that failed is not
+  made again under the reopen lock.
 - **Ollama's timeouts** are `client_kwargs.timeout: {connect: 5, read: 600, write: 30,
   pool: 30}`. A mapping of the four phases becomes httpx's `Timeout`, or openai's for a
   `langchain_openai` model, and the schema checks it at load (D7).
