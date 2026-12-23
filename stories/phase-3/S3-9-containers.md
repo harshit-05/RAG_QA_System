@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Implemented and drilled 2026-12-23; PR #29. Its first review is done, its three findings fixed (below, "First review"); the second is next. Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
+| **Status** | Implemented and drilled 2026-12-23; PR #29. Both reviews are done, their findings fixed (below, "First review" and "Second review"). Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
 | **Closes** | SRS §11 (CI: container build and vulnerability scan, merges blocked on red; containerization; config management); SRS §8.3 (environment overlays); SRS §9 LLM05 (the image scanned); DEC-24; backlog: the Docker image's install, its stop signal and a forced stop; the audit-gate policy; TLS; the retrieval deadline that is not a hard bound (moved from S3-7); the model loader's progress bar in JSON logs (S3-7); the name-based no-secrets rule and the Qdrant URL in a job's error text (moved from S3-8) |
 | **Depends on** | S3-8 |
 | **Model** | Opus 5.5 at max effort (Docker and CI surface new to this repository, with known traps: the torch variant, PID 1's signals, SSE through a proxy) |
@@ -418,7 +418,7 @@ with its own volumes, `var/`, ports and key; the live Qdrant was only read. Logs
 | 20 | a stop with a trace collector that never answers | 143 after about 10.2 s; a second SIGTERM changed nothing |
 | 21 | the observability profile † | both replicas scraped, 41 of 41 rules `ok`, Alertmanager attached, Jaeger lists `rag-serve` |
 | 22 | the app's log † | JSON on every line |
-| 23 | the health block, in Caddy 2.11.9 before a stub † | 404 for 11 spellings and for POST and OPTIONS; `/v1/health/live` passes. The three that pass through (`;a`, `%20`, `%00`) match no route of the app |
+| 23 | the health block, in Caddy 2.11.9 before a stub † | 404 for 11 spellings and for POST and OPTIONS; `/v1/health/live` passes. The three that pass through (`;a`, `%20`, `%00`) match no route of the app. **Incomplete:** a stub could not show that the app answers `/v1/health%0a` ("Second review", 1) |
 | 24 | the steps the four decisions affect, on the stack † | health 200 for liveness, 404 for five spellings of `/v1/health`, and README's command 200 on each replica; ports on 127.0.0.1, refused on the machine's network address; one `config.yaml` (the same SHA-256 on both sides, read-only), and an ingest "Nothing changed"; an embedder missing from the image, and an llm missing from Ollama, exit 2 each; the log caps on all eight running containers; Qdrant's telemetry off; JSON on every line; 143 twice |
 | 25 | mutation sweeps, each after a passing control | 46 of 46, 6 of 6 and 6 of 6 earlier; 11 of 11 on the last tie tests |
 | 26 | `gh pr checks` | with the PR |
@@ -502,6 +502,41 @@ exit 0; the `qdrant_server` tests on a throwaway Qdrant, 11 passed; `docker comp
 replica by default and two when set. Eight mutants of the new code: seven caught, and an assertion
 added for the eighth. **Not run again:** the image build, left to CI's `container` job, and the drill
 on the live stack.
+
+## Second review (2026-12-23 and 24, Opus 5.6, on `9b2f701`)
+
+The risky parts only: exposure, secrets, the upgrade, concurrency and the supply chain. It ran on a
+throwaway stack with two replicas, the branch's `src` mounted over a local image and a stub for
+Ollama; the live alias was only read. No blocker. Six findings, all fixed on the PR:
+
+1. **`/v1/health%0a` got past Caddy's readiness block,** with no key. Starlette's route ends in `$`,
+   which also matches before a final newline, and Caddy's exact paths did not list that spelling.
+   Caddy now refuses `/v1/health*` and passes `/v1/health/live` alone.
+2. **A malformed key was printed whole.** A Qdrant key with a stray space or newline came back in the
+   HTTP client's error (`Illegal header value b'…'`), on the terminal and in the container's log; so
+   on `main` too. `RAG_QDRANT_API_KEY` and `RAG_FALLBACK_API_KEY` are now checked as
+   `RAG_API_TOKEN` was, and never repeated.
+3. **A secret changed in `.env` could change nothing:** compose prefers the shell's variables, and
+   README has the shell load `.env`, so a replaced token went on working. README says to load it again.
+4. **`.dockerignore` let all of `src/` in,** and the wheel takes any file in the package's folder, a
+   stray `.env` included. Only Python files and `py.typed` pass now.
+5. **README's 16 s for a hung Qdrant** is per step: an alias read of 9 s, then a hung search, took
+   24.0 s and ended as an `error` event, not a `503`. README corrected; the code stands.
+6. **The stack's subnet is inside AWS's default VPC range.** README says what to change together.
+
+**What held:** a spoofed `X-Forwarded-For`; a keyless volume recreated with a key, its data and alias
+kept; an empty or missing `.env` refused; an answer sent a byte at a time, 37.3 s on `main` and 3.3 s
+here under a 3 s deadline; the writer lock between host and container, both ways; a SIGTERM in an
+ingest, before and after its new generation existed (143, the alias unmoved, the next run cleaned
+up); the action SHAs, the image digests and Trivy's hash; a fresh scan of the eight images. The
+ignores' reasons were read against Caddy's source, Qdrant's binary, the image and pypdf; Ollama's and
+the observability images' were not checked one by one.
+
+**Run after the fixes:** the hermetic suite, 1818 passed, 18 skipped, 5 xfailed, coverage 98%; the
+`qdrant_server` tests on a throwaway Qdrant, 11 passed; ruff, format, mypy, `uv lock --check`;
+`rag-eval check`, exit 0. The new tests fail on `9b2f701`. On the stack, no spelling tried reached
+readiness, and README's steps replaced a token. **Not run again:** the image build, left to CI's
+`container` job; its context was built, and the wheel made from it holds the same files as before.
 
 ## Pre-v1.0 review (2026-11-15, Fable 5.2, on the uncommitted tree)
 

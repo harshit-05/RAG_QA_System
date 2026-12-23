@@ -5,8 +5,13 @@
 
 ## Now
 
-**Next action: S3-9's second review** (PR #29, `feat/s3-9-containers`). S3-9 is implemented and
-drilled (2026-12-23); the story has the verification record.
+**Next action: merge S3-9** (PR #29, `feat/s3-9-containers`), once CI is green on the second
+review's fixes. S3-9 is implemented and drilled (2026-12-23); the story has the verification record.
+
+- **Its second review is done (2026-12-24):** no blocker, six findings, all fixed on the PR (the
+  story, "Second review"). Caddy's readiness block let `/v1/health%0a` through, a malformed key was
+  printed whole in an error, and the build context took any file under `src/`. README now covers
+  changing a secret in `.env`, the 16 s bound per step, and the stack's subnet.
 
 - **Its first review is done (2026-12-23):** no blocker, three findings, all fixed on the PR (the
   story, "First review"). The retrieval deadline now bounds a whole request, a full thread pool no
@@ -17,8 +22,8 @@ drilled (2026-12-23); the story has the verification record.
 - **Nothing hashed moved:** `rag-eval check` exits 0, and the contexts are IDENTICAL to S3-2's.
 - **Two breaking commits:** the config refuses credential-named keys and a cleartext fallback; and
   compose's Qdrant needs a key, with `RAG_UID` and `RAG_GID` in `.env`.
-- **After `container` is green on the PR:** the maintainer's PUT adds it to ruleset 25561360, built
-  from the ruleset as it then is.
+- **Ruleset 25561360 requires `container` too** (read on 2026-12-23), beside `check`, `deploy-config`
+  and `eval-retrieval`.
 - **`main`'s Audit step fails until S3-9 merges:** 44 advisories published since 2026-10-27
   (caveat 37).
 - **Next, before S3-12: the `RagIngestFailed` fix (F-02),** a v1.0 item in the phase table.
@@ -1857,7 +1862,7 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-7](phase-3/S3-7-observability.md) | Structured logs, metrics and the capacity benchmarks | NFR-10 (logs, metrics), NFR-1, NFR-2 (a), NFR-3, DEC-22 (logs, metrics) | S3-6 | Done 2026-10-25 (PR #25, merged 2026-10-25) |
 | [S3-7b](phase-3/S3-7b-traces-alerts.md) | Traces and alerts | NFR-10 (traces), DEC-22 (traces, alerts) | S3-7 | Done 2026-10-26 (PR #26, merged 2026-10-26; a fix after it, PR #27, merged 2026-10-26) |
 | [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`) |
-| [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Implemented and drilled 2026-12-23; PR #29, first review done, second to come |
+| [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Implemented and drilled 2026-12-23; PR #29, both reviews done, to be merged |
 | F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. Today it stays silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Todo: a fix PR after S3-9 and before S3-12 (maintainer, 2026-12-23) |
 | [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Todo |
 | [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
