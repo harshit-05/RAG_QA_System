@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | In progress. Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. |
+| **Status** | Implemented and drilled 2026-12-23; its PR is next. Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
 | **Closes** | SRS §11 (CI: container build and vulnerability scan, merges blocked on red; containerization; config management); SRS §8.3 (environment overlays); SRS §9 LLM05 (the image scanned); DEC-24; backlog: the Docker image's install, its stop signal and a forced stop; the audit-gate policy; TLS; the retrieval deadline that is not a hard bound (moved from S3-7); the model loader's progress bar in JSON logs (S3-7); the name-based no-secrets rule and the Qdrant URL in a job's error text (moved from S3-8) |
 | **Depends on** | S3-8 |
 | **Model** | Opus 5.5 at max effort (Docker and CI surface new to this repository, with known traps: the torch variant, PID 1's signals, SSE through a proxy) |
@@ -243,8 +243,9 @@ diff ~/dev/rag-s3-2/contexts-qdrant.json ~/dev/rag-s3-9/contexts.json && echo ID
 HF_HOME=$(mktemp -d) HF_HUB_OFFLINE=1 uv run pytest --cov=rag_qa -q
 uv run ruff check && uv run ruff format --check && uv run mypy
 
-# the bumps: exactly six packages' version lines move (langchain's five and Pillow), then
-# the eval extra's audit as CI runs it, with pypdf's eleven ignores until S3-11b (caveat 37)
+# the bumps: exactly nineteen packages' version lines move: langchain's five and Pillow, then
+# filelock and the twelve OpenTelemetry packages (2026-12-23). The audit below is as first
+# written; ci.yml's two Audit steps have the ignores as they are now (caveat 37)
 git diff main -- uv.lock | grep -E '^[-+]version = '
 uv export --no-dev --extra eval --no-emit-project --no-hashes | grep -v "sys_platform == 'darwin'" \
   | sed 's/^\(torch==[^ ;]*\)+cpu/\1/' > /tmp/s3-9-eval.txt
@@ -361,10 +362,205 @@ maintainer points it back before S3-9's parity check. Every probe in this story 
 
 **Nothing hashed moves:** `rag-eval check` stays 0, and the contexts IDENTICAL to S3-2's.
 
+## Decisions from the pre-v1.0 review (maintainer, 2026-12-23)
+
+The review below proposed eight things for this story. The first, qdrant-client's plain-text
+warning, was already fixed: the drill had found it too. The maintainer took these four:
+
+1. **Fixes: the small deploy batch and the fallback's tests are in.**
+   - Qdrant's usage telemetry is off; every service's log is capped at 50 MB; README's alias
+     runbook sends the key; README says what another model, CPU or GPU needs, and how to upgrade.
+   - `tests/test_fallback_openai.py`'s stale `stream_options` assertion is fixed, and CI's `check`
+     job runs the module with its extra, before the Audit step, which then sees the packages the
+     image's fallback variant ships.
+   - **`RagIngestFailed` (F-02) is not in this story.** It gets a fix PR of its own after S3-9 and
+     before S3-12, as a v1.0 item on the board.
+2. **Health: Caddy answers 404 for `/v1/health`** and passes `/v1/health/live`. README has the
+   `docker compose exec app python -c …` command that reads readiness on the host, since an alert's
+   description sends people to `/v1/health`.
+3. **Ports: Caddy listens on `127.0.0.1`** until `RAG_BIND_ADDRESS` says otherwise. A public site
+   needs both that and `RAG_SITE_ADDRESS`, or Let's Encrypt cannot reach Caddy; README and
+   `.env.example` say so.
+4. **Config: `config.yaml` is mounted read-only** over the image's copy, one file for the host and
+   the stack. README says which edits need more than recreating the app: another embedder or
+   reranker needs an image rebuild, and another llm a pull into the stack's Ollama.
+
+The findings outside this story (F-01, F-03, F-05, F-06, F-09 and F-13) are on the board's backlog.
+
+## Verification record (2026-10-28 to 2026-12-23)
+
+The drill ran in the maintainer's two terminals as a compose project of its own (`-p rag-s3-9`),
+with its own volumes, `var/`, ports and key; the live Qdrant was only read. Logs and recipes are in
+`~/dev/rag-s3-9/`. The rows marked † ran on the final images (Caddy 2.11.9, Debian of
+2026-12-18, OpenTelemetry 1.45.2); the others on the images of the first drill.
+
+| # | Check | Result |
+| --- | --- | --- |
+| 1 | `uv run rag-eval check` † | exit 0, the six parts `ok`, every floor met |
+| 2 | `rag-eval retrieval --contexts-out` † | 0.950 / 0.796 / 0.858; contexts IDENTICAL to S3-2's (`5a36e2f9…a074cbc`) |
+| 3 | the hermetic suite, in four parts † | 1802 passed, 18 skipped, 5 xfailed; coverage 98%; the empty HF cache stayed empty |
+| 4 | `tests/test_fallback_openai.py` with `--extra fallback` † | 7 passed |
+| 5 | ruff, format, mypy, `uv lock --check`, `docker buildx build --check` † | clean |
+| 6 | the lock against `main`'s † | 19 packages move, and no other: langchain's five, Pillow, filelock, the twelve OpenTelemetry packages. pypdf 6.19.0 |
+| 7 | both Audit steps, as `ci.yml` has them † | exit 0, also with the fallback extra's packages |
+| 8 | promtool, amtool, `caddy validate`, `docker compose config -q` † | clean, with the new images |
+| 9 | Trivy: the image; the repository (secrets, misconfiguration); the eight third-party images † | exit 0 each, with the dated ignores |
+| 10 | `docker build` † | torch `2.14.0+cpu`, no `nvidia-*`, 120 CA roots |
+| 11 | TLS, no key, a key, a 70 kB body † | 200, 401, 200, 413 |
+| 12 | an ingest job in the stack | exit 0, 3 documents, 1708 chunks, 94 s; then the host's `rag-ingest` on the same `var/`: "Nothing changed", no `PermissionError` |
+| 13 | `rag-keys revoke` on the host | 401 from the stack within 5 s |
+| 14 | a Host of its own; a spoofed `X-Forwarded-For`, through Caddy and direct | served; never believed |
+| 15 | two replicas, one killed under load † | 40 of 40 requests 200; both served |
+| 16 | one answer over HTTPS † | 176.4 s, first token at 151.9 s, 92 tokens (161.9 s in the first drill) |
+| 17 | a client gone during the prefill, through Caddy † | "Answer cancelled" within milliseconds; Ollama closed its request with it |
+| 18 | a question against a paused Qdrant | CLI 15.03 s. API 30.8 s, fixed, then 15.03 s |
+| 19 | `docker compose stop app` † | 143 on both; without an init, 0 |
+| 20 | a stop with a trace collector that never answers | 143 after about 10.2 s; a second SIGTERM changed nothing |
+| 21 | the observability profile † | both replicas scraped, 41 of 41 rules `ok`, Alertmanager attached, Jaeger lists `rag-serve` |
+| 22 | the app's log † | JSON on every line |
+| 23 | the health block, in Caddy 2.11.9 before a stub † | 404 for 11 spellings and for POST and OPTIONS; `/v1/health/live` passes. The three that pass through (`;a`, `%20`, `%00`) match no route of the app |
+| 24 | the steps the four decisions affect, on the stack † | health 200 for liveness, 404 for five spellings of `/v1/health`, and README's command 200 on each replica; ports on 127.0.0.1, refused on the machine's network address; one `config.yaml` (the same SHA-256 on both sides, read-only), and an ingest "Nothing changed"; an embedder missing from the image, and an llm missing from Ollama, exit 2 each; the log caps on all eight running containers; Qdrant's telemetry off; JSON on every line; 143 twice |
+| 25 | mutation sweeps, each after a passing control | 46 of 46, 6 of 6 and 6 of 6 earlier; 11 of 11 on the last tie tests |
+| 26 | `gh pr checks` | with the PR |
+
 ## Discovered
 
-(Filled during implementation.)
+- **The base image has no CA store.** hf-xet, which downloads the weights, failed the first build,
+  and the hosted fallback's client would have failed every call. `SSL_CERT_FILE` names certifi's
+  bundle, and the build fails with no roots.
+- **The API read the alias outside the retrieval's deadline:** 30.8 s against a paused Qdrant. The
+  read, and the reopen after a switch, now have a `deadline_s` each.
+- **A library's Python warning printed as plain text** in the JSON log. `logging.captureWarnings`.
+- **The lost months.** The drill stopped on 2026-10-30 and went on on 2026-12-23. By then the
+  image ignores had expired (2026-12-01), and 44 new advisories had `main`'s own Audit step
+  failing. So Caddy, Prometheus, Alertmanager, Jaeger and Debian were bumped, and 13 more locked
+  packages.
+- **CVE-2026-97044 is reachable in Caddy, and no release fixes it:** CertMagic converts every
+  client's TLS server name with the slow function. `.trivyignore.images.yaml` says so.
+- **A killed replica stalls one request for about 4 s:** Caddy dials the dead address before it
+  tries another. Nothing fails. `dial_timeout` would shorten it; not set.
+- **An empty value counts:** Qdrant reads an empty key as none, so compose refuses one.
+- **Recipe slips, for the next drill:** a value with a space in `.env` needs quotes
+  (`.env.example` says so now); the network's gateway is the first address of `ip_range`
+  (172.31.9.128), not `.1`; and a block pasted into both terminals voids a two-replica test.
+- **A model missing from the image fails with a misleading message:** transformers says it cannot
+  reach huggingface.co. README quotes it; the app's own error is unchanged.
+- **The pre-v1.0 review sat in this file for five weeks before it was read:** the drill's notes, kept
+  outside the repository, did not name it.
 
 ## Deviation from plan
 
-(Filled at close-out.)
+**Scope lines the plan reversed** (the review's list). As built:
+
+- `.dockerignore` is an allowlist, not a list of exclusions;
+- the app gets an `environment:` allowlist, not `env_file: .env`;
+- the uid is `RAG_UID:RAG_GID`, not `${UID}:${GID}`;
+- the Caddyfile has no `tls internal`: Caddy picks its own CA for a local name by itself;
+- no `flush_interval`; and the body limit is `64KiB`, not `64KB`;
+- Caddy runs no health check: liveness is the image's `HEALTHCHECK` (Q1).
+
+**Against the plan itself:**
+
+- **D1:** the image also carries a CA bundle, certifi's.
+- **D7:** the API's alias read needed a deadline of its own.
+- **D14:** the third-party images' ignores are a file of their own, with an expiry about a month out,
+  not 90 days (maintainer).
+- **D15:** the lock moved 13 packages beyond the two named moves, and transformers' advisory is
+  ignored though a fix exists, the policy's second exception (maintainer, 2026-12-23).
+- **D16:** Debian's build was 5 days old when pinned (maintainer). Its amd64 manifest is the one
+  committed in `docker-debian-artifacts` at `487d9833`, which Docker's official-images names.
+- **D13:** the smoke run sends a placeholder Qdrant key; and the `check` job runs the fallback's tests.
+- **D6, D5:** the health block, `RAG_BIND_ADDRESS`, the mounted `config.yaml`, the log caps and
+  Qdrant's telemetry (the four decisions above). Qdrant's web UI is off too (maintainer).
+- **More commits than nine:** the drill's two fixes, the bumps and the review's decisions.
+- **Model:** the close-out, from 2026-12-23, ran on Opus 5.6.
+
+## Pre-v1.0 review (2026-11-15, Fable 5.2, on the uncommitted tree)
+
+The one deep review of the whole project before v1.0, read-only, with this story's working
+tree as its riskiest part. **It is not one of this story's two reviews:** those still run once
+the story is finished. The full report, with every finding's evidence, the SRS traceability
+table and the edits proposed for S3-10 to S3-12, is `~/dev/rag-fable-review/REVIEW.md`; its
+probes and logs are in `~/dev/rag-fable-review/scratch/`. Nothing below is decided: each line
+is a proposal, and the maintainer chooses what this story takes.
+
+**No blocker.** What held, on this tree:
+
+- **The suite,** on a scratch copy with the repository's environment: 1791 passed, 20 skipped,
+  5 xfailed. The `qdrant_server` tests against a throwaway Qdrant on 16333: 11 passed, nothing
+  left behind.
+- **34 mutants, all caught,** after a green control: the store's recovery, ties and deadline
+  floor (D7), the keys, scopes and limits, the forwarded-address trust, the job records, the
+  breaker, the answer's routing, the no-secrets rule and the fallback's address (D8), the
+  overlay's merge (D4), the writer lock's `PermissionError` (D10), the allowlist.
+- **The image,** built under a scratch tag: `torch 2.14.0+cpu`, no `nvidia-*`, no development
+  tool; healthy when run read-only as uid 1001 with no network of its own; exit 143 in 0.2 s
+  under an init, with uvicorn's shutdown lines logged.
+- **A keys file that does not exist fails closed:** 401 with no key, 503 with any bearer,
+  readiness 503 naming no path, liveness 200.
+- **A spoofed `X-Forwarded-For` is ignored:** 12 failed tries from one untrusted address, each
+  with another header, got 429 from the ninth.
+- **The plan's four claims about Caddy hold in its source at `v2.11.7`:** an untrusted client's
+  `X-Forwarded-For` is replaced (`reverseproxy.go:981-995`), no active health check runs over
+  dynamic upstreams (`healthchecks.go:46`), `text/event-stream` is flushed at once
+  (`streaming.go:282-285`), and a request that is not a GET is retried only on a dial error
+  (`reverseproxy.go:1425-1427`).
+- **Trivy's sha256 in `ci.yml`** equals GitHub's asset digest for the immutable v0.75.0
+  release. Ruleset 25561360 is active, strict, with no bypass, and requires `check`,
+  `deploy-config` and `eval-retrieval`.
+
+**Proposed for this story** (the report's numbers):
+
+1. **F-07, low: qdrant-client's warning prints as plain text.** With `RAG_QDRANT_API_KEY` set
+   and an `http://` URL, each `connect()` prints "UserWarning: Api key is used with an insecure
+   connection." outside logging (`qdrant_remote.py:154-160`, localhost included). Compose
+   always sets the key, so the app's log is not all JSON, twice per start and again for each
+   ingest job; and every host command prints it once the shell has loaded `.env`, as the
+   Quickstart has it. CI's smoke run asserts that every line is JSON, but sets no key.
+   `logging.captureWarnings(True)` in `configure_logging`, and the key in the smoke run.
+2. **F-08, low: Qdrant's usage telemetry is on.** `telemetry_disabled: false` is its default at
+   `v1.19.2`, and compose leaves it. `QDRANT__TELEMETRY_DISABLED: "true"`.
+3. **F-10, low: README's "Pointing the alias at a generation"** gives its three `curl` lines no
+   `api-key` header, which this story's Qdrant requires: 401 during an incident.
+4. **F-11, low: what "Deployment" does not say.**
+   - No service caps its log (`logging:` options), and the image's health check alone writes
+     an access line every 15 s per replica.
+   - `ollama-pull` names `mistral`, so an overlay that selects `phi3` starts an app that exits
+     2 in a restart loop; and every llm entry's `num_thread: 10` is this laptop's core count.
+   - No GPU stanza for the stack's Ollama, and no `OLLAMA_KEEP_ALIVE`: the model unloads
+     after 5 idle minutes.
+   - How to upgrade the stack, and when a re-ingest follows.
+5. **F-12, low, a decision:** `GET /v1/health` answers anyone through Caddy, with the
+   generation's name, the document count and each breaker's state. Keep it, or let only
+   `/v1/health/live` through.
+6. **F-14, low, two decisions:** Caddy publishes 80 and 443 on every interface while the
+   default site is `localhost`; and `config.yaml` exists twice, the host's and the image's
+   copy, which can drift (mounting it read-only over the baked one leaves one).
+7. **F-02, medium, if it rides here: `RagIngestFailed` stays silent for a job a crash
+   abandoned when the replica is recreated.** The count is made at start-up (S3-8's second
+   review), but the rule reads an increase, and a new series starts at 1. promtool, on the
+   committed rules: silent for a recreated replica, and for the same one after exactly one
+   earlier failure. `process_start_time_seconds` is exported; the rule can read it.
+8. **F-04, medium, if it rides here: `tests/test_fallback_openai.py` runs in no CI job,** and
+   the board records its `stream_options` assertion as failing since S3-7. This story builds
+   the fallback's image variant. Fix the line, and run the module with `--extra fallback`.
+
+**For close-out:** the Scope above still asks for what the Plan reversed (a denylist
+`.dockerignore`, `env_file`, `${UID}:${GID}`, `tls internal`, `flush_interval -1`, `64KB`, a
+Caddy health check). "Deviation from plan" should name each.
+
+**Found, and outside this story** (the report has each; none is on the board yet):
+
+- **F-01, medium:** the last documents can never be removed from the index. An empty corpus
+  exits 1 and leaves them served.
+- **F-03, medium:** the repository is public and says MIT, with no `LICENSE` file.
+- **F-05, medium:** one failed answer pages a quiet host, so the alerts cannot take a real
+  receiver; the backlog has the line, and no story owns it.
+- **F-06, medium:** S3-12 is three stories in one.
+- **F-09, low:** S3-10's Verification aims the server tests at port 6333, the live Qdrant.
+- **F-13, low:** in the suite, only the `connect` patch stands between a store and the live
+  index.
+
+**Not covered by the review:** the stack end to end, a live Caddy, cancellation through the
+proxy, two live replicas, the observability profile, the hosted fallback against a provider,
+and the pins' provenance beyond Trivy's hash. This story's own Verification still owes each.

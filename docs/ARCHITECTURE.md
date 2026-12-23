@@ -2943,6 +2943,17 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
     llms' `base_url` (a runtime key) and the store's `url`.
   - Nothing is loaded without being named. An overlay nobody named could change a hashed
     input without saying so.
+- **As built in S3-9** (2026-12-23), where it differs from the design above; the story's "Deviation
+  from plan" has the reasons:
+  - `.dockerignore` is an allowlist; the app gets an `environment:` allowlist, never `.env` whole;
+    the uid is `RAG_UID:RAG_GID`; the edge limit is `64KiB`; no `tls internal`, no `flush_interval`.
+  - Caddy discovers the replicas (`dynamic a`) and runs no health check of its own: version 2.11
+    has none for dynamic upstreams. Liveness is the image's `HEALTHCHECK`.
+  - Caddy answers 404 for `/v1/health` and passes `/v1/health/live`: readiness needs no key (DEC-23)
+    and says too much for the network. Its ports are on 127.0.0.1 until `RAG_BIND_ADDRESS` is set.
+  - `config.yaml` is mounted read-only over the image's copy.
+  - TLS clients in the image trust certifi's bundle (`SSL_CERT_FILE`): the base has no CA store.
+  - Qdrant serves no web UI and reports no usage; every service's log is capped.
 - **CI.** Every change to `ci.yml` needs gh's `workflow` scope (caveat 13).
   - **The `container` job:** buildx (`docker/setup-buildx-action` v4.4.1 and
     `docker/build-push-action` v7.4.0, by SHA, with GitHub's cache), no push; a smoke run;
@@ -2989,6 +3000,14 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
 
     A later pin of the same immutable tag that shows another digest is investigated, not
     accepted.
+
+    _As pinned by S3-9 (2026-12-23):_ `caddy:2.11.9` (`ba5419d5â€¦`, Docker's provenance,
+    caddy-docker `d322e668`), `prom/prometheus:v3.15.1` (`fa330227â€¦`), `prom/alertmanager:v0.34.2`
+    (`39d8bb39â€¦`) and `jaegertracing/jaeger:2.23.0` (`38238299â€¦`), each the same on Quay; and
+    `debian:trixie-slim` of 2026-12-18 (`faa19aadâ€¦`), whose amd64 manifest is the one committed in
+    docker-debian-artifacts `487d9833`, which official-images names. The other three are the table's.
+    A Docker Official Image's tag is rebuilt for base updates (`caddy:2.11.7` was, on 2026-10-21), so
+    for those the tag pins the source, not the digest: a new digest is traced to the same commit.
   - **The `deploy-config` job:** `promtool test rules`, `promtool check config` and
     `docker compose config -q`, with promtool from the Prometheus image pinned above. S3-7b
     built it with promtool's two and `amtool check-config`, from the Alertmanager image pinned
@@ -2996,6 +3015,8 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
   - **The audit policy** (a backlog line, decided here):
     - `pip-audit --ignore-vuln ID` only for an advisory with no fixed release, with a
       reason and a date beside it in `ci.yml`, and a line in STATUS.md;
+      _A second exception, 2026-12-23 (S3-9): transformers' GHSA-p9cj-vqc4-6qf6, in a server
+      command nothing here runs; pypdf's are nineteen by then._
       _One exception, taken by the maintainer on 2026-10-22 (S3-5; STATUS.md caveat 37):_
       five pypdf 6.19.0 advisories with fixed releases are ignored, because those releases
       extract the corpus differently and change 7 of the 25 golden contexts. The bump rides

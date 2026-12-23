@@ -4,7 +4,7 @@
 | --- | --- |
 | **Status** | Todo |
 | **Closes** | — (the Phase 3 exit, and v1.0: SRS complete); the SRS amend session (revision 2.0) |
-| **Depends on** | S3-1 … S3-11b |
+| **Depends on** | S3-1 … S3-11b, and the F-02 fix PR (`RagIngestFailed`, STATUS.md) |
 | **Model** | opus-fast |
 | **Plan-first** | no |
 | **Branch** | `chore/s3-12-phase-3-exit`. Low code risk; it ends in the release tag. |
