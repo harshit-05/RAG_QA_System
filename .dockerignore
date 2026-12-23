@@ -1,0 +1,11 @@
+# What the image is built from, and nothing else (DEC-24, S3-9). An allowlist: .env, .git,
+# var/, the virtual environment, the caches, the corpus (mounted, never baked in) and the docs
+# can never enter the build context, whatever a later file is called.
+*
+!.python-version
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!config.yaml
+**/__pycache__

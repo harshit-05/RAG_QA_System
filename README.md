@@ -55,8 +55,10 @@ git clone https://github.com/harshit-05/RAG_QA_System.git
 cd RAG_QA_System
 uv sync                      # builds .venv from the lockfile, with CPU-only PyTorch
 ollama pull mistral          # or: ollama pull phi3  (see Configuration)
+cp .env.example .env         # set RAG_UID, RAG_GID and RAG_QDRANT_API_KEY in it (Deployment)
 docker compose up -d qdrant  # the vector store, on 127.0.0.1:6333; it restarts with Docker
 curl -s 127.0.0.1:6333/readyz   # "all shards are ready"
+set -a; . ./.env; set +a     # the commands send Qdrant's key, from RAG_QDRANT_API_KEY
 
 # put your PDF / DOCX / TXT / MD files in corpus/ (subfolders too), then:
 uv run rag-ingest            # builds the index in Qdrant
@@ -149,6 +151,15 @@ before. What needs something from you:
    `Retry-After`. A body over 64 KiB gets `413`. `X-Forwarded-For` is believed only from
    `RAG_API_TRUSTED_PROXIES`, never from loopback by default. `RAG_API_TOKEN` keeps working;
    `rag-keys` makes named keys beside it.
+7. **Qdrant wants an API key, and compose wants `.env`.** Every compose command reads the
+   whole of `compose.yaml`, which needs `RAG_UID`, `RAG_GID` and `RAG_QDRANT_API_KEY` from
+   `.env`, the last never empty ([Deployment](#deployment)). The next `docker compose up -d
+   qdrant` recreates the container with the key, and the index in its volume is kept. From
+   then on, load `.env` in the shell before any command (`set -a; . ./.env; set +a`), and
+   pass `-H "api-key: $RAG_QDRANT_API_KEY"` to a `curl` of Qdrant's API; `/readyz` needs none.
+8. **The config refuses more names for a secret.** Besides `api_key`, a component key named
+   like any credential is refused at load, and a hosted fallback must be `https`
+   ([Configuration](#configuration)).
 
 ### Upgrading from v0.2
 
@@ -366,9 +377,9 @@ uv run rag-keys revoke bot                        # a running server refuses it 
 - **Scopes:** `query` asks questions and lists the documents; `ingest` starts and reads ingest
   jobs. The docs and the schema take any valid key; the health probes take none. A key
   without the route's scope gets `403`.
-- **The file lives in `var/`,** which S3-9's compose stack will mount as a folder: a file
-  mounted on its own would keep its old version in the container after `rag-keys` replaced
-  it. A running server reads it again within 5 s of a change. One that is missing or does not
+- **The file lives in `var/`,** which the [compose stack](#deployment) mounts as a folder: a
+  file mounted on its own would keep its old version in the container after `rag-keys`
+  replaced it. A running server reads it again within 5 s of a change. One that is missing or does not
   parse is refused whole: every key gets `503`, and `GET /v1/health` is `503` and says why,
   never which key (the server log says that), until it parses again; `RAG_API_TOKEN` still
   works.
@@ -400,8 +411,8 @@ uv run rag-keys revoke bot                        # a running server refuses it 
   to the proxy's own address, never a network range; uvicorn's own `FORWARDED_ALLOW_IPS` is
   ignored.
 - **Use plain HTTP only on a network you trust.** A key travels in cleartext without TLS,
-  and `rag-serve` warns about it when it listens beyond this machine; S3-9's compose stack will
-  put Caddy, with TLS, in front.
+  and `rag-serve` warns about it when it listens beyond this machine. The
+  [compose stack](#deployment) puts Caddy, with TLS, in front.
 - **Browsers are refused.** Any request with an `Origin` header gets `403`, and every POST
   must be `application/json`. So a web page you visit cannot reach the server, even on
   localhost. Scripts, `curl` and the CLI send no `Origin`.
@@ -436,6 +447,103 @@ A SIGTERM stops it the same way as one Ctrl-C, and the process then ends by that
 (status 143), as service managers expect. It exits 2, with the reason, when it cannot
 start: invalid settings, a non-loopback host without a credential, a configuration error,
 Qdrant or Ollama not answering, or the port in use, the metrics' included.
+
+## Deployment
+
+`compose.yaml` runs the API as a stack, with TLS in front:
+
+- Qdrant, the index;
+- Ollama, with the model `config.yaml` answers with;
+- `rag-serve`, built from the `Dockerfile` with CPU torch and its two models inside, so it
+  fetches nothing at run time;
+- Caddy, which terminates TLS and balances the app's replicas.
+
+**Before the first start, the costs.**
+
+- **Downloads:** the first build downloads CPU torch, the stack, CPython and both models,
+  about 0.55 GB; the Ollama image is about 3.8 GB. The stack keeps its own models, so mistral
+  comes down again, about 4.1 GB beside the host's copy.
+- **Memory:** with mistral loaded and two replicas, the stack holds about 7.5 GB. Stop the
+  host's own model first (`ollama stop mistral`), and the stack's before a host `rag-query`,
+  which talks to the host's Ollama.
+
+```bash
+cp .env.example .env     # then fill in RAG_UID and RAG_GID (id -u, id -g) and
+                         # RAG_QDRANT_API_KEY (openssl rand -hex 32)
+mkdir -p var             # the state the app shares with the host's CLI: Docker must not make it
+docker compose up -d     # builds the image, pulls mistral once, starts the stack
+docker compose ps        # every service healthy, after a few minutes the first time
+```
+
+Then, from the host, a key, Caddy's certificate and the first ingest:
+
+```bash
+set -a; . ./.env; set +a              # a host shell reads the environment only
+export RAG_API_KEYS_FILE=$PWD/var/api-keys.json
+TOKEN=$(uv run rag-keys add laptop --scope query,ingest)
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt var/caddy-root.crt
+curl --cacert var/caddy-root.crt https://localhost/v1/health/live    # 200, over TLS
+curl --cacert var/caddy-root.crt -X POST https://localhost/v1/ingest -H "Authorization: Bearer $TOKEN" \
+     -H 'content-type: application/json' -d '{"rebuild": false}'
+```
+
+Questions then go to `https://localhost/v1/query` as in [HTTP API](#http-api), with the key.
+Until `rag-keys` has made the keys file, every key gets `503` and readiness says why, while
+liveness stays `200`. The host's `rag-ingest` and `rag-keys` work on the same `var/`, under
+the same uid.
+
+**What the stack sets.**
+
+- **The overlay `config.docker.yaml`** ([Overlays](#overlays)) names where Ollama and Qdrant
+  are on its network. `config.yaml` is built into the image: after an edit,
+  `docker compose build app`, then `up -d`. The overlay and the Caddyfile are mounted, and
+  read at start: after an edit, `docker compose up -d --force-recreate app` (or `caddy`).
+- **The app runs as `RAG_UID:RAG_GID`,** with a read-only filesystem: it writes only to
+  `var/`, which is mounted as a folder with the keys file in it, and to `/tmp`.
+- **Caddy's address is the one trusted proxy** (`RAG_API_TRUSTED_PROXIES`). The app's port is
+  never published, since a published port's connections would come from inside the network;
+  nor are the metrics' (9464), which carry no key.
+- **Qdrant needs `RAG_QDRANT_API_KEY`,** and compose refuses an empty one: Qdrant would read it
+  as no key at all. Its port is on `127.0.0.1` only, for the host's CLI. A `curl` of its API
+  passes `-H "api-key: $RAG_QDRANT_API_KEY"`; `/readyz` needs none.
+- **A name of your own:** set `RAG_SITE_ADDRESS` in `.env`. A local name (`localhost`,
+  `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, an IP address) gets a certificate
+  from Caddy's own CA, whose root is the file copied above. A public name gets one from
+  Let's Encrypt, with ports 80 and 443 reachable from the internet.
+- **A hung Qdrant** costs a retrieval at most `deadline_s` + 1 s, 16 s, before the answer's
+  `503`.
+
+**Two replicas,** `docker compose up -d --scale app=2`. Caddy finds the replicas through
+Docker's DNS every 5 s, and sends a new request to the one with the fewest open. A replica
+that refuses the connection, stopping or restarting, is passed over, and the request tried on
+another. Caddy 2.11 runs no health check of its own over replicas it discovers this way: a
+replica's liveness is the image's `HEALTHCHECK`, which `docker compose ps` shows. The limits
+are those of [several replicas](#access): ingestion runs on one host, the slots and rate
+limits are each replica's own, and one Ollama queues every replica's answers.
+
+**The observability profile** adds Jaeger (`http://127.0.0.1:16686`), Prometheus
+(`http://127.0.0.1:9090`), which scrapes every replica, and Alertmanager
+(`http://127.0.0.1:9093`), all on loopback:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observability up -d
+```
+
+The endpoint is set for that one command, not in `.env`: a host shell loads `.env` too, and
+would send its own traces to an address only the stack resolves (Tracing keys on that
+variable alone; `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` on its own turns nothing on). A later
+`docker compose up -d` without it recreates the app untraced.
+
+**The hosted fallback** needs the image built with its extra, and its key: set
+`RAG_IMAGE_EXTRAS=fallback` and `RAG_FALLBACK_API_KEY` in `.env`, and add
+`pipeline: {query: {fallback_llm: components.llms.groq_fallback}}` to `config.docker.yaml`.
+Then `docker compose build app` and `up -d`.
+
+**Stopping.** `docker compose stop` gives answers in flight 5 s, as Ctrl-C does, and the app
+then exits with status 143: the SIGTERM ended it, as service managers expect, and the init
+compose gives it passes that status on. A second SIGTERM does not hurry it. 137 would mean
+Docker killed it after `stop_grace_period`, 30 s, which covers the 5 s and a trace collector
+that does not answer.
 
 ## Configuration
 
@@ -518,9 +626,9 @@ components:
 ```
 
 Nothing is merged unless the variable names a file: an overlay that loaded by being there
-could change what tier 2 hashes without anyone noticing. `config.docker.yaml` is the compose
-stack's: it sets only where Ollama and Qdrant are on the stack's network, which tier 2 does not
-hash, so `rag-eval check` gives the same answer with it.
+could change what tier 2 hashes without anyone noticing. `config.docker.yaml` is the
+[compose stack's](#deployment): it sets only where Ollama and Qdrant are on the stack's
+network, which tier 2 does not hash, so `rag-eval check` gives the same answer with it.
 
 No credential belongs in a config file. Anywhere in `components`, a key named like one is
 refused at load, without its value in the message:

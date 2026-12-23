@@ -254,6 +254,7 @@ def test_with_a_token_a_non_loopback_host_runs_and_warns_about_cleartext(
         assert server.main(["--config", str(path), "--host", "0.0.0.0"]) == server.EXIT_OK
     assert ran[0].host == "0.0.0.0"
     assert "travel in cleartext" in caplog.text
+    assert 'README, "Deployment"' in caplog.text  # the TLS recipe (S3-9)
     assert "s3cret" not in caplog.text
 
 

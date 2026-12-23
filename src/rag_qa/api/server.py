@@ -3,7 +3,8 @@
 By default it listens on 127.0.0.1:8000 and needs no key. ``RAG_API_KEYS_FILE`` (keys made
 with ``rag-keys``) or ``RAG_API_TOKEN`` turns on authentication, and only then may ``--host``
 be anything but loopback (DEC-23). Over plain HTTP a key travels in cleartext, so
-``rag-serve`` warns when it listens beyond this machine; TLS is the proxy's (S3-9).
+``rag-serve`` warns when it listens beyond this machine; TLS is the proxy's, Caddy's in the
+compose stack (S3-9).
 
 Before uvicorn starts, it checks Qdrant (DEC-19), then that the language model's server
 answers (:func:`rag_qa.components.preflight`, which ``rag-query`` runs too). A failure
@@ -177,7 +178,8 @@ def _serve(args: argparse.Namespace) -> int:
     if not is_loopback(host):
         logger.warning(
             "Listening on %s: API keys travel in cleartext over plain HTTP. Use this only on a "
-            "network you trust, or behind a proxy that terminates TLS.",
+            "network you trust, or behind a proxy that terminates TLS, as the compose stack's "
+            'Caddy does (README, "Deployment").',
             host,
         )
     check = preflight(config)

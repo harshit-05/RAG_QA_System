@@ -117,7 +117,12 @@ prototype to production via a spec-driven story loop.
   `compose.yaml`, `qdrant/qdrant:v1.19.2-unprivileged` pinned by digest, on
   127.0.0.1:6333 with its data in the `qdrant-storage` volume. Start it with
   `docker compose up -d qdrant` before any `rag-ingest`, `rag-query`, `rag-serve` or
-  `rag-eval retrieval|generate`: each exits 2 without it. The alias is `rag_qa`;
+  `rag-eval retrieval|generate`: each exits 2 without it. Since S3-9 every compose command
+  needs `.env` with `RAG_UID`, `RAG_GID` and `RAG_QDRANT_API_KEY`, and a Qdrant container
+  created from it requires that key, so load `.env` before host commands
+  (`set -a; . ./.env; set +a`). This host's container predates that, keyless until recreated.
+  The full stack (app, Ollama, Caddy) is README's "Deployment"; a drill of it runs as a
+  compose project of its own (`-p <name>`), never over the live volume. The alias is `rag_qa`;
   a scratch index is `RAG_QDRANT_COLLECTION=<name>`, and `RAG_VECTOR_STORE_PATH` is
   refused (caveat 9). The writer lock is `var/ingest.lock`, and it excludes only writers
   sharing this `var/`: another checkout on this host (a fresh-clone e2e) gets

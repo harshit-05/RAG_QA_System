@@ -1,27 +1,214 @@
-# compose.yaml — the services the RAG engine talks to (ARCHITECTURE.md §3.1, DEC-19, DEC-24).
+# compose.yaml — the RAG engine's stack (ARCHITECTURE.md §3.1, DEC-19, DEC-23, DEC-24).
 #
-# S3-2: Qdrant alone, the vector store every command reads and rag-ingest writes. Start it
-# before the first rag-ingest:
-#     docker compose up -d qdrant
-#     curl -s 127.0.0.1:6333/readyz
-# S3-9 adds the application, Caddy and the rest of the stack, and Qdrant's API key.
+# S3-2 started it with Qdrant alone; S3-9 runs the rest. After `cp .env.example .env`, filling
+# it in and `mkdir -p var` (README, "Deployment"):
+#     docker compose up -d                     Qdrant, Ollama and its model, the app, Caddy
+#     docker compose up -d --scale app=2       two replicas of the app behind Caddy
+#     docker compose --profile observability up -d   plus Jaeger, Prometheus, Alertmanager
+#     docker compose up -d qdrant              the index alone, for the host's own CLI
+# Every command reads the whole file, so .env must set RAG_UID, RAG_GID and
+# RAG_QDRANT_API_KEY for each of them. A host shell that talks to this Qdrant loads .env first,
+# `set -a; . ./.env; set +a`: rag_qa reads the environment only (caveat 32).
 #
-# The image is pinned by its index digest (DEC-24's table): a tag can be moved, a digest
-# cannot. It is the unprivileged variant, which runs as uid 1000. The plain image runs as
-# root, and a volume first written by root would stay root's after a switch (design review 2).
+# Every image is pinned by its index digest, each checked as DEC-24's table says, on
+# 2026-10-27 unless noted. A tag can be moved; a digest cannot.
 
 services:
+  # Qdrant v1.19.2's unprivileged image (uid 1000): the plain one runs as root, and a volume a
+  # root container wrote stays root's (design review 2). Docker Hub only: the age rule, and it
+  # has run here since S3-2.
   qdrant:
     image: qdrant/qdrant:v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
-    # Loopback only: there is no API key until S3-9, so nothing beyond this machine may
-    # reach it. 6333 is the REST API qdrant-client uses; gRPC (6334) is not published.
+    # Loopback, for the host's CLI; the app reaches it on the stack's network. gRPC (6334) is
+    # not used, and not published.
     ports:
       - "127.0.0.1:6333:6333"
+    environment:
+      # Required, and never empty: Qdrant 1.19.2 reads an empty key as none at all, and
+      # serves everyone (src/common/auth/mod.rs).
+      QDRANT__SERVICE__API_KEY: ${RAG_QDRANT_API_KEY:?set RAG_QDRANT_API_KEY in .env (README, "Deployment")}
     volumes:
+      # The index: every generation, behind the alias rag-ingest switches. Removing the
+      # volume removes the index; rag-ingest builds it again from the corpus.
       - qdrant-storage:/qdrant/storage
+    healthcheck:
+      # The image has bash but no curl or wget, and /readyz needs no key.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/6333 &&
+          printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3 &&
+          grep -q ' 200 ' <&3
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [stack]
     restart: unless-stopped
 
+  # Ollama 0.22.1, this host's version, so ADR-025's model digests carry over (DEC-24). Docker
+  # Hub only: the age rule (released 2026-04-28; no advisory names 0.22.1). It keeps its own
+  # models, so mistral is a second copy of about 4.1 GB beside the host's.
+  ollama:
+    image: ollama/ollama:0.22.1@sha256:3ca37ec2b9cb6341b62554074205c616778fe98abcf9e4fc50361b79a07407ae
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [stack]
+    restart: unless-stopped
+
+  # The model pipeline.query.llm names (tests/test_deploy.py holds the two together), pulled
+  # once: a later `up` finds it and asks the registry nothing.
+  ollama-pull:
+    image: ollama/ollama:0.22.1@sha256:3ca37ec2b9cb6341b62554074205c616778fe98abcf9e4fc50361b79a07407ae
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama show mistral >/dev/null 2>&1 || ollama pull mistral"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks: [stack]
+    restart: "no"
+
+  # rag-serve, from the Dockerfile. No port is published: only Caddy reaches it, and so
+  # RAG_API_TRUSTED_PROXIES can name Caddy's one address. A published port's connections come
+  # from the network's gateway, inside the subnet (DEC-23).
+  app:
+    build:
+      context: .
+      args:
+        EXTRAS: ${RAG_IMAGE_EXTRAS:-}
+    image: rag-qa:local
+    # PID 1 is an init, so a SIGTERM ends rag-serve with 143, as service managers expect.
+    # Without one, PID 1 ignores the re-raised signal and exits 0 (DEC-24).
+    init: true
+    # The host user's, so that the app and the host's CLI can use each other's files in var/:
+    # the writer lock, the job records, the keys file (caveat 33). Neither bash nor zsh exports
+    # a uid, so .env names them; UID and GID themselves misfire there (S3-9's plan).
+    user: "${RAG_UID:?set RAG_UID in .env: id -u}:${RAG_GID:?set RAG_GID in .env: id -g}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Only these reach the app. .env is also what a host shell loads, and a RAG_QDRANT_URL
+    # meant for the host would otherwise override the overlay here.
+    environment:
+      RAG_CONFIG_OVERLAY: /app/config.docker.yaml
+      RAG_QDRANT_API_KEY: ${RAG_QDRANT_API_KEY:?set RAG_QDRANT_API_KEY in .env (README, "Deployment")}
+      # In var/, mounted as a folder: a file mounted on its own keeps its old inode when
+      # rag-keys replaces it, and a revocation would never reach the app (DEC-23).
+      RAG_API_KEYS_FILE: /app/var/api-keys.json
+      RAG_API_TOKEN: ${RAG_API_TOKEN:-}
+      # Caddy's fixed address below, never the network's range (DEC-23).
+      RAG_API_TRUSTED_PROXIES: 172.31.9.10
+      # The port deploy/prometheus/prometheus.yml finds the replicas on. Never published: it
+      # carries no key.
+      RAG_API_METRICS_PORT: "9464"
+      RAG_FALLBACK_API_KEY: ${RAG_FALLBACK_API_KEY:-}
+      # Traces, only when set: http://jaeger:4318 with the observability profile (README,
+      # "Deployment").
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      # var/ must exist first (`mkdir -p var`): Docker would otherwise create it as root's,
+      # which the app could not write.
+      - type: bind
+        source: ./var
+        target: /app/var
+        bind:
+          create_host_path: false
+      - ./corpus:/app/corpus:ro
+      # Read once, at start; after an edit, `docker compose up -d --force-recreate app`.
+      - ./config.docker.yaml:/app/config.docker.yaml:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    # rag-serve gives answers in flight 5 s, then flushes its spans, up to 10 s more against a
+    # collector that does not answer (S3-7b's first review). Docker's default 10 s would
+    # SIGKILL it (137) and lose the flush.
+    stop_grace_period: 30s
+    networks: [stack]
+    restart: unless-stopped
+
+  # Caddy 2.11.7: TLS at the edge and the replicas behind it (DEC-24). A Docker Official
+  # Image, rebuilt for base updates under the same tag: this digest, of 2026-10-21, is built
+  # from caddy-docker 9234f578 (on its master), by docker-library's provenance, and served alike
+  # by public.ecr.aws and mirror.gcr.io (the maintainer's call at S3-9's plan, Q2).
+  caddy:
+    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RAG_SITE_ADDRESS: ${RAG_SITE_ADDRESS:-localhost}
+    volumes:
+      # Read at start; after an edit, `docker compose up -d --force-recreate caddy`.
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Its certificates and its own CA's root (pki/authorities/local/root.crt).
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      stack:
+        ipv4_address: 172.31.9.10
+    restart: unless-stopped
+
+  # The observability profile (NFR-10, DEC-22, S3-7b's files), the UIs on loopback only.
+  # Each is the image deploy-config checks the files with, the same digest on Quay.
+  jaeger:
+    image: jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17
+    profiles: [observability]
+    ports:
+      - "127.0.0.1:16686:16686"
+    networks: [stack]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e
+    profiles: [observability]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    networks: [stack]
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a
+    profiles: [observability]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./deploy/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    networks: [stack]
+    restart: unless-stopped
+
+networks:
+  # A subnet of its own, so that Caddy can have a fixed address. Docker gives every other
+  # container one from ip_range, which holds no fixed one. A second stack on this host needs
+  # another subnet.
+  stack:
+    ipam:
+      config:
+        - subnet: 172.31.9.0/24
+          ip_range: 172.31.9.128/25
+
 volumes:
-  # The index lives here: every generation, behind the alias rag-ingest switches. Removing
-  # the volume removes the index; rag-ingest builds it again from the corpus.
   qdrant-storage:
+  ollama-models:
+  caddy-data:
+  caddy-config:
+  prometheus-data:
+  alertmanager-data:

@@ -1,0 +1,46 @@
+# Caddy in front of the app's replicas (DEC-23, DEC-24, S3-9): TLS at the edge, plain HTTP
+# behind it on compose's network. compose.yaml runs it from caddy:2.11.7, pinned by digest;
+# README, "Deployment".
+{
+	# HTTP/1.1 and HTTP/2: the versions a client leaving was shown to cancel the app's answer
+	# through, within milliseconds (design review 2). No HTTP/3.
+	servers {
+		protocols h1 h2
+	}
+}
+
+# The name the API is served under, RAG_SITE_ADDRESS in .env. localhost and other local names
+# (.localhost, .local, .internal, .home.arpa, an IP) get a certificate from Caddy's own CA,
+# whose root is /data/caddy/pki/authorities/local/root.crt in its volume. A public name gets
+# one from Let's Encrypt, with ports 80 and 443 open to the internet.
+{$RAG_SITE_ADDRESS:localhost} {
+	# The app's own limit, 64 KiB (rag_qa.api.limits.MAX_BODY_BYTES), at the edge as well:
+	# 413 before a byte reaches a replica. "64KiB" is 65,536 bytes; "64KB" would be 64,000.
+	request_body {
+		max_size 64KiB
+	}
+
+	# Each running replica, as Docker's DNS lists the app service, looked up again every 5 s,
+	# so `--scale app=2` balances over both and a stopped one drops out. Caddy 2.11 runs no
+	# active health check over a list it discovers (its healthchecks.go), so a replica's
+	# liveness is the image's HEALTHCHECK, which `docker compose ps` shows. A replica that
+	# refuses the connection, stopping or restarting, is passed over, and the request is tried
+	# on another for up to 5 s.
+	#
+	# Answers stream as Server-Sent Events, which Caddy flushes as they come
+	# (text/event-stream), and a client that leaves cancels the request to the replica, which
+	# stops the model's answer (DEC-14). flush_interval is left alone.
+	#
+	# Caddy is the first hop, so it replaces any X-Forwarded-For a client sends with the
+	# client's address, and the app believes it from Caddy's address alone
+	# (RAG_API_TRUSTED_PROXIES).
+	reverse_proxy {
+		dynamic a {
+			name app
+			port 8000
+			refresh 5s
+		}
+		lb_policy least_conn
+		lb_try_duration 5s
+	}
+}
