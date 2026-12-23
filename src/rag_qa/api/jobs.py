@@ -74,6 +74,7 @@ from rag_qa.ingest import (
     CorpusUnreadableError,
     IndexInTheWayError,
     IngestionRunningError,
+    StateUnusableError,
     describe_error,
     ingest,
     outcome,
@@ -498,6 +499,7 @@ class IngestJobs:
                 CorpusUnreadableError,
                 IndexInTheWayError,
                 IngestionRunningError,
+                StateUnusableError,
                 StoreUnavailableError,
             ) as e:
                 # What rag-ingest reports with exit status 2, having published nothing.

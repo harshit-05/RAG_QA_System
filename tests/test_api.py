@@ -72,7 +72,13 @@ from rag_qa.api.state import NO_INDEX_YET, REINGEST, STORE_DOWN, Served, Serving
 from rag_qa.chain import IncompatibleIndexError, NoIndexError, RetrievalQuery
 from rag_qa.components import build_store
 from rag_qa.config import load_config
-from rag_qa.ingest import CorpusUnreadableError, IngestionRunningError, IngestReport, ingest
+from rag_qa.ingest import (
+    CorpusUnreadableError,
+    IngestionRunningError,
+    IngestReport,
+    StateUnusableError,
+    ingest,
+)
 from rag_qa.manifest import STORE, DocumentRecord, EmbedderRecord, Manifest, SplitterRecord
 from rag_qa.resilience import PROBE_WAIT_S, BreakerOpenError, CircuitBreaker, mark_fallback
 from rag_qa.schema import RagConfig
@@ -947,6 +953,7 @@ def test_a_real_job_over_an_unreadable_file_reports_it_without_a_host_path(
     ("error", "exit_code"),
     [
         (IngestionRunningError("another ingestion is running (index.lock is locked)"), 2),
+        (StateUnusableError("cannot use {corpus}/../var/ingest.lock: permission denied"), 2),
         (FileNotFoundError("Corpus directory not found: {corpus} (set by paths.data)"), 2),
         (CorpusUnreadableError("Corpus directory not readable: {corpus} (Permission denied)"), 2),
         (RuntimeError("unexpected, at {corpus}/x.pdf"), 1),
