@@ -139,12 +139,12 @@ services:
     networks: [stack]
     restart: unless-stopped
 
-  # Caddy 2.11.7: TLS at the edge and the replicas behind it (DEC-24). A Docker Official
-  # Image, rebuilt for base updates under the same tag: this digest, of 2026-10-21, is built
-  # from caddy-docker 9234f578 (on its master), by docker-library's provenance, and served alike
-  # by public.ecr.aws and mirror.gcr.io (the maintainer's call at S3-9's plan, Q2).
+  # Caddy 2.11.9: TLS at the edge and the replicas behind it (DEC-24). A Docker Official
+  # Image, rebuilt for base updates under the same tag: this digest, of 2026-11-05, is built
+  # from caddy-docker d322e668 (on its master), by docker-library's provenance. It replaced
+  # 2.11.7 on 2026-12-23, whose HTTP/2 SETTINGS flood was reachable (.trivyignore.images.yaml).
   caddy:
-    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     ports:
       - "80:80"
       - "443:443"
@@ -167,7 +167,7 @@ services:
   # The observability profile (NFR-10, DEC-22, S3-7b's files), the UIs on loopback only.
   # Each is the image deploy-config checks the files with, the same digest on Quay.
   jaeger:
-    image: jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
     profiles: [observability]
     ports:
       - "127.0.0.1:16686:16686"
@@ -175,7 +175,7 @@ services:
     restart: unless-stopped
 
   prometheus:
-    image: prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e
+    image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
     profiles: [observability]
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
     ports:
@@ -187,7 +187,7 @@ services:
     restart: unless-stopped
 
   alertmanager:
-    image: prom/alertmanager:v0.34.1@sha256:e9733bafb1bdef9b00e25a21f8f99dc26a22224bf16641ad754d1649f4c3357a
+    image: prom/alertmanager:v0.34.2@sha256:39d8bb3966c694a124428a3a88fbcffd40bd069129ecd47c059f8a3f17c55f3b
     profiles: [observability]
     command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
     ports:

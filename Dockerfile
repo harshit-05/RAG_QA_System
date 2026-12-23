@@ -3,16 +3,19 @@
 # "Deployment".
 #
 # Every base image is pinned by its index digest, each checked as DEC-24's table says (S3-9,
-# 2026-10-27). A tag can be moved; a digest cannot. There is no `# syntax=` line, so the
-# builder's own Dockerfile frontend parses this file rather than one more image pulled by tag.
+# 2026-10-27; Debian's again on 2026-12-23). A tag can be moved; a digest cannot. There is no
+# `# syntax=` line, so the builder's own Dockerfile frontend parses this file rather than one
+# more image pulled by tag.
 #
 #   ghcr.io/astral-sh/uv:0.11.8   the same digest on Docker Hub (astral/uv); GitHub's
 #                                 attestation, signed by build-docker.yml on main (0e961dd9)
-#   debian:trixie-slim            a moving tag, bumped deliberately. The digest of 2026-10-20,
-#                                 built from docker-debian-artifacts cee78df5 (dist-amd64's
-#                                 head); the same digest on public.ecr.aws and mirror.gcr.io
+#   debian:trixie-slim            a moving tag, bumped deliberately. trixie-20261218-slim: its
+#                                 amd64 manifest is the one committed in docker-debian-artifacts
+#                                 487d9833, which official-images' library/debian names; the same
+#                                 digest on mirror.gcr.io. 5 days old when pinned, for the fixes
+#                                 in OpenSSL, glibc and zstd (the maintainer's call)
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.8@sha256:3b7b60a81d3c57ef471703e5c83fd4aaa33abcd403596fb22ab07db85ae91347
-ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 FROM ${UV_IMAGE} AS uv
 

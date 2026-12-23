@@ -1,5 +1,5 @@
 # Prometheus for the rag_qa API (NFR-10, DEC-22, S3-7b). S3-9's compose runs it in its
-# observability profile, from prom/prometheus:v3.15.0 pinned by digest (DEC-24), with this
+# observability profile, from prom/prometheus:v3.15.1 pinned by digest (DEC-24), with this
 # folder mounted; CI's deploy-config job checks it with promtool from the same image.
 #
 # It scrapes every replica of compose's app service. The metrics listen on

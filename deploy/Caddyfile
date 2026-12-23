@@ -1,5 +1,5 @@
 # Caddy in front of the app's replicas (DEC-23, DEC-24, S3-9): TLS at the edge, plain HTTP
-# behind it on compose's network. compose.yaml runs it from caddy:2.11.7, pinned by digest;
+# behind it on compose's network. compose.yaml runs it from caddy:2.11.9, pinned by digest;
 # README, "Deployment".
 {
 	# HTTP/1.1 and HTTP/2: the versions a client leaving was shown to cancel the app's answer

@@ -854,7 +854,7 @@ compose stack pins, takes them and shows them on <http://127.0.0.1:16686>:
 
 ```bash
 docker run --rm -d --name jaeger -p 127.0.0.1:16686:16686 -p 127.0.0.1:4318:4318 \
-  jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17
+  jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run rag-serve
 ```
 
@@ -919,7 +919,7 @@ and staying quiet at each window (a second file evaluates every minute, to test 
 minutes the cause alerts wait), with the tools from the pinned images:
 
 ```bash
-PROMETHEUS=prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e
+PROMETHEUS=prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
 docker run --rm -v "$PWD/deploy/prometheus:/p:ro" --entrypoint promtool "$PROMETHEUS" test rules /p/rules.test.yml /p/rules.causes.test.yml
 ```
 
