@@ -371,6 +371,16 @@ def test_a_fallback_without_its_key_is_refused_naming_the_variable(make_config: 
     )
 
 
+def test_a_fallback_key_no_header_can_carry_is_refused_and_never_repeated(
+    make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RAG_FALLBACK_API_KEY", "gsk-sentinel ")
+    with pytest.raises(ConfigError) as exc:
+        build_fallback_llm(load_config(make_config(with_fallback)))
+    assert "RAG_FALLBACK_API_KEY: must be visible ASCII characters" in str(exc.value)
+    assert "gsk-sentinel" not in str(exc.value)
+
+
 def test_a_fallback_without_its_extra_says_how_to_install_it(
     make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

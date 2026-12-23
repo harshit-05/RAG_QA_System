@@ -492,6 +492,19 @@ def test_the_fallback_s_key_is_read_from_the_environment_only(
     assert "gsk-sentinel" not in repr(settings) and "gsk-sentinel" not in str(settings)
 
 
+@pytest.mark.parametrize("key", ["s3ntinel ", " s3ntinel", "s3ntinel\n", "s3nti nel", "s3ntinél"])
+def test_a_qdrant_key_no_header_can_carry_is_refused_and_never_repeated(
+    key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Sent, it came back whole in the HTTP client's error, "Illegal header value b'…'", on the
+    # terminal and in the container's log (S3-9's second review).
+    monkeypatch.setenv("RAG_QDRANT_API_KEY", key)
+    with pytest.raises(ConfigError) as exc:
+        load_config(REAL_CONFIG)
+    assert "RAG_QDRANT_API_KEY: must be visible ASCII characters with no spaces" in str(exc.value)
+    assert "s3nti" not in str(exc.value)
+
+
 # --- an overlay merged over the config (S3-9, SRS §8.3, DEC-24) ------------------------------
 
 

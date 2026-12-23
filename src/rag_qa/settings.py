@@ -69,6 +69,22 @@ class EnvSettings(BaseSettings):
         return {"data": self.data_path, "state": self.state_path}
 
 
+def _header_safe(secret: SecretStr | None) -> SecretStr | None:
+    """``secret``, if it is visible ASCII with no spaces: what a client can send in a header.
+
+    A token pasted with a stray space or a non-ASCII letter would never match, and look like a
+    broken server. A key of ours that is sent would be worse: the HTTP client refuses it with an
+    error that repeats it in full, into the terminal and the log (S3-9's second review). The
+    message never holds the value.
+    """
+    if secret is not None and not all("!" <= char <= "~" for char in secret.get_secret_value()):
+        raise ValueError(
+            "must be visible ASCII characters with no spaces (for example the output "
+            "of `openssl rand -hex 32`)"
+        )
+    return secret
+
+
 class StoreSettings(BaseSettings):
     """The vector store's overrides and its key (DEC-19), from the environment only.
 
@@ -94,6 +110,11 @@ class StoreSettings(BaseSettings):
             raise ValueError(problem)
         return collection
 
+    @field_validator("api_key")
+    @classmethod
+    def check_api_key(cls, api_key: SecretStr | None) -> SecretStr | None:
+        return _header_safe(api_key)
+
 
 #: The hosted fallback's key (DEC-21, S3-6): one variable whatever the provider.
 ENV_FALLBACK_PREFIX = "RAG_FALLBACK_"
@@ -115,6 +136,11 @@ class FallbackSettings(BaseSettings):
     )
 
     api_key: SecretStr | None = None
+
+    @field_validator("api_key")
+    @classmethod
+    def check_api_key(cls, api_key: SecretStr | None) -> SecretStr | None:
+        return _header_safe(api_key)
 
 
 #: The log format's variable (DEC-22, S3-7): ``RAG_LOG_FORMAT``.
@@ -240,17 +266,7 @@ class ServerSettings(BaseSettings):
     @field_validator("token")
     @classmethod
     def check_token(cls, token: SecretStr | None) -> SecretStr | None:
-        """Visible ASCII with no spaces: what a client can send in a header, compared as
-        bytes. A token pasted with a stray space or a non-ASCII letter would otherwise
-        never match, and look like a broken server."""
-        if token is not None:
-            value = token.get_secret_value()
-            if not all("!" <= char <= "~" for char in value):
-                raise ValueError(
-                    "must be visible ASCII characters with no spaces (for example the output "
-                    "of `openssl rand -hex 32`)"
-                )
-        return token
+        return _header_safe(token)
 
 
 def describe_settings_error(error: ValidationError, prefix: str = ENV_API_PREFIX) -> str:
