@@ -993,12 +993,13 @@ def test_check_passes_a_current_server(qdrant: QdrantClient) -> None:
 
 
 @contextmanager
-def answering(status: int, content_type: str, body: bytes) -> Iterator[str]:
-    """A loopback HTTP server answering every GET with ``body``: what a wrong store URL
-    reaches in place of Qdrant. Yields its URL."""
+def answering(status: int, content_type: str, body: bytes, delay_s: float = 0.0) -> Iterator[str]:
+    """A loopback HTTP server answering every GET with ``body``, ``delay_s`` late: what a
+    wrong store URL reaches in place of Qdrant, or a slow one. Yields its URL."""
 
     class Answer(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            time.sleep(delay_s)
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -1309,3 +1310,77 @@ def test_a_hung_qdrant_opens_the_breaker_within_one_retrievals_deadline_and_free
     assert store.breaker.state == "open"
     assert elapsed < store.deadline_s
     assert lock.acquire(blocking=False)  # the next retrieval is not left waiting
+
+
+# ---- every request bounded by the deadline (S3-9, the backlog line moved from S3-7) ---------
+
+#: The real ``connect``, taken before the suite's fixture swaps in the in-memory client: the
+#: middleware it installs works on the REST client alone.
+REAL_CONNECT = vectorstore.connect
+
+#: A request's timeouts as httpx keeps them, every phase the store's own 10 s.
+OWN_TIMEOUT = {"connect": 10, "read": 10, "write": 10, "pool": 10}
+
+
+def test_inside_a_deadline_each_request_gets_what_is_left_and_no_less_than_the_floor() -> None:
+    seen: list[dict[str, float]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200)
+
+    def aliases() -> httpx.Request:
+        return httpx.Request(
+            "GET", "http://qdrant.test:6333/aliases", extensions={"timeout": dict(OWN_TIMEOUT)}
+        )
+
+    bounded = vectorstore.within_deadline(10)
+    bounded(aliases(), send)
+    assert seen[-1] == OWN_TIMEOUT  # no deadline: the client's own, untouched
+    with resilience.deadline(3):
+        bounded(aliases(), send)
+    assert 2.5 < seen[-1]["read"] <= 3
+    assert len(set(seen[-1].values())) == 1  # every phase alike
+    with resilience.deadline(60):
+        bounded(aliases(), send)
+    assert seen[-1] == OWN_TIMEOUT  # never more than the store's own
+    with resilience.deadline(0.2):
+        bounded(aliases(), send)
+    assert seen[-1] == dict.fromkeys(OWN_TIMEOUT, vectorstore.REQUEST_FLOOR_S)
+
+
+def test_a_request_with_no_timeout_of_its_own_ends_with_the_deadline() -> None:
+    # qdrant-client 1.19.1's get_aliases takes no per-call timeout, so a retrieval's alias read
+    # against a Qdrant that accepts and never answers ran the client's whole timeout_s per
+    # attempt: 20.2 s under deadline_s 15 (S3-6's first review). Now it ends within the
+    # deadline plus the floor. The real connect, so its middleware is the one under test.
+    with silent_server() as url:
+        client = REAL_CONNECT(url, None, 10)
+        store = QdrantStore(
+            url=url, collection=COLLECTION, timeout_s=10, deadline_s=1.5, client=client
+        )
+        started = time.monotonic()
+        try:
+            with (
+                resilience.deadline(store.deadline_s),
+                pytest.raises(StoreUnavailableError, match="did not answer"),
+            ):
+                store.alias_target()
+        finally:
+            client.close()
+        elapsed = time.monotonic() - started
+    assert elapsed < store.deadline_s + vectorstore.REQUEST_FLOOR_S + 0.5
+
+
+def test_a_healthy_read_late_in_a_slow_retrieval_still_succeeds() -> None:
+    # Capping must not fail a read that answers, with little of the deadline left, as under
+    # caveat 26's CPU contention: the floor gives it a second, and it answers in 0.3.
+    body = json.dumps({"result": {"aliases": []}, "status": "ok", "time": 0}).encode()
+    with answering(200, "application/json", body, delay_s=0.3) as url:
+        client = REAL_CONNECT(url, None, 10)
+        try:
+            store = QdrantStore(url=url, collection=COLLECTION, client=client)
+            with resilience.deadline(0.05):
+                assert store.alias_target() is None
+        finally:
+            client.close()

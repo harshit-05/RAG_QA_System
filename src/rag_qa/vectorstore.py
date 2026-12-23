@@ -58,7 +58,10 @@ DEC-21, S3-6). :func:`_call` makes each one: up to three attempts when Qdrant ga
 attempt through :attr:`QdrantStore.breaker`, which refuses every attempt for a while once
 three in a row have failed. A retrieval's attempts share one deadline,
 :attr:`QdrantStore.deadline_s`, since the API holds its retrieval lock throughout
-(:mod:`rag_qa.resilience`). What a repeat counts as done, checked on Qdrant 1.19.2:
+(:mod:`rag_qa.resilience`), and each request inside it is given only what is left, at least
+:data:`REQUEST_FLOOR_S` (:func:`within_deadline`, S3-9). So a retrieval ends within
+``deadline_s`` plus that floor, whatever Qdrant does. What a repeat counts as done, checked on
+Qdrant 1.19.2:
 
 - reads, upserts (uuid5 IDs, so a repeat writes the same points), the ``complete`` flag (a
   merge) and the alias switch (a delete and a create in one request) are repeated as they
@@ -82,6 +85,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final
 
+from httpx import Request, Response
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -136,6 +140,11 @@ BATCH: Final = 256
 MIN_SERVER: Final = (1, 16)
 #: How many points beyond the cut a search asks for first (:func:`search`).
 CUT_MARGIN: Final = 10
+#: The least time, in seconds, a request made inside a retrieval's deadline is given, however
+#: little of it is left (:func:`within_deadline`, :func:`_request_timeout`). A read that
+#: answers in milliseconds then still succeeds late in a slow retrieval, as under caveat 26's
+#: CPU contention, and a deadline bounds a retrieval at ``deadline_s`` plus this (S3-9).
+REQUEST_FLOOR_S: Final = 1
 
 
 class StoreError(Exception):
@@ -158,14 +167,45 @@ def connect(url: str, api_key: SecretStr | None, timeout_s: float) -> QdrantClie
     The tests replace this function, so ingestion and the query side share one in-memory
     client. ``check_compatibility`` is off: it asks the server for its version in a thread
     of its own at construction, and warns when Qdrant is down, before any command could
-    say so properly. :meth:`QdrantStore.check` asks instead.
+    say so properly. :meth:`QdrantStore.check` asks instead. Every request it sends inside a
+    retrieval's deadline is bounded by it (:func:`within_deadline`).
     """
-    return QdrantClient(
+    client = QdrantClient(
         url=url,
         api_key=None if api_key is None else api_key.get_secret_value(),
         timeout=math.ceil(timeout_s),
         check_compatibility=False,
     )
+    client.http.client.add_middleware(within_deadline(timeout_s))
+    return client
+
+
+def within_deadline(
+    timeout_s: float,
+) -> Callable[[Request, Callable[[Request], Response]], Response]:
+    """The REST client's middleware that bounds each request by the deadline in force (S3-9).
+
+    qdrant-client 1.19.1's ``get_aliases``, ``get_collection(s)`` and ``info`` take no
+    timeout of their own, so inside a retrieval each attempt could run the client's whole
+    ``timeout_s``, past ``deadline_s`` (20.2 s under a 15 s deadline, against a Qdrant that
+    accepts and never answers: the backlog line). Inside a :func:`~rag_qa.resilience.deadline`
+    this sets every request's timeout to what is left of it, but never less than
+    :data:`REQUEST_FLOOR_S` nor more than ``timeout_s``; outside one it changes nothing. httpx
+    takes a request's timeouts from its ``timeout`` extension (``httpx/_client.py``), which
+    ``build_request`` has set to the client's own by the time a middleware sees it.
+    """
+
+    def middleware(request: Request, call_next: Callable[[Request], Response]) -> Response:
+        left = resilience.remaining()
+        if left is not None:
+            bound = max(REQUEST_FLOOR_S, min(timeout_s, left))
+            request.extensions = {
+                **request.extensions,
+                "timeout": {"connect": bound, "read": bound, "write": bound, "pool": bound},
+            }
+        return call_next(request)
+
+    return middleware
 
 
 class QdrantStore:
@@ -342,16 +382,17 @@ def _call[T](store: QdrantStore, request: Callable[[], T], *, generation: str | 
 
 def _request_timeout(store: QdrantStore) -> int | None:
     """A search's timeout inside a retrieval: the store's own, or what is left of the
-    retrieval's deadline when that is less, in whole seconds (at least 1). ``None`` outside
-    one, for the client's own.
+    retrieval's deadline when that is less, in whole seconds (at least
+    :data:`REQUEST_FLOOR_S`). ``None`` outside one, for the client's own.
 
-    qdrant-client 1.19.1 sends a request's ``timeout`` to the server, and bounds the HTTP
-    request itself by it too (``http/api_client.py``), so a hung search ends at the deadline.
+    qdrant-client 1.19.1 sends a request's ``timeout`` to the server, which stops its search
+    there, and bounds the HTTP request by it too (``http/api_client.py``); the request's own
+    bound is then :func:`within_deadline`'s, as for every other request.
     """
     left = resilience.remaining()
     if left is None:
         return None
-    return max(1, math.ceil(min(store.timeout_s, left)))
+    return max(REQUEST_FLOOR_S, math.ceil(min(store.timeout_s, left)))
 
 
 @contextmanager

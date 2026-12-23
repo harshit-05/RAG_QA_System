@@ -2482,6 +2482,15 @@ _As built in S3-6 (2026-10-22), from its approved plan (the story's "Plan", D1â€
   (found in S3-6). The retrieval deadline is the store's `deadline_s: 15` (D6), and a search
   inside it asks for what is left as its own timeout, which qdrant-client 1.19.1 also
   bounds the HTTP request by.
+  _S3-9 (2026-10-27): the deadline is now a hard bound._ The alias read, `get_collection(s)`
+  and `info` take no per-call timeout, so each of their attempts ran the client's whole
+  `timeout_s`: 20.2 s under `deadline_s: 15`, against a Qdrant that takes the request and
+  never answers (S3-6's first review). A middleware on the REST client
+  (`vectorstore.within_deadline`) sets each request's httpx timeout inside a deadline to
+  what is left, never under 1 s (`REQUEST_FLOOR_S`, the search's own floor, so a healthy
+  read late in a slow retrieval still succeeds) nor over `timeout_s`. A retrieval ends
+  within `deadline_s` + 1 s. Outside a deadline, the start-up check among them, nothing
+  changes.
 - **Ollama's timeouts** are `client_kwargs.timeout: {connect: 5, read: 600, write: 30,
   pool: 30}`. A mapping of the four phases becomes httpx's `Timeout`, or openai's for a
   `langchain_openai` model, and the schema checks it at load (D7).
