@@ -1,11 +1,14 @@
 # What the image is built from, and nothing else (DEC-24, S3-9). An allowlist: .env, .git,
 # var/, the virtual environment, the caches, the corpus (mounted, never baked in) and the docs
-# can never enter the build context, whatever a later file is called.
+# can never enter the build context. Under src/, only Python files and the typing marker: the
+# wheel takes whatever the package's folder holds, a stray .env or note included, since the
+# .gitignore that would stop it is not in the context (S3-9's second review).
 *
 !.python-version
 !pyproject.toml
 !uv.lock
 !README.md
-!src/
+!src/**/*.py
+!src/rag_qa/py.typed
 !config.yaml
 **/__pycache__

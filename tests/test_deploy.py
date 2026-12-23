@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 from conftest import REAL_CONFIG, REPO_ROOT
+from starlette.routing import compile_path
 
 from rag_qa.api.app import create_app
 from rag_qa.api.limits import MAX_BODY_BYTES
@@ -138,13 +139,22 @@ def test_caddy_s_body_limit_is_the_app_s() -> None:
 
 def test_caddy_keeps_readiness_inside_and_passes_liveness() -> None:
     # /v1/health needs no key (DEC-23) and names the live generation, the document count and
-    # what is down. A path matcher with no wildcard is exact, so /v1/health/live is not in it.
+    # what is down. The wildcard matters: Starlette's route ends in `$`, which also matches
+    # before a final newline, so the app answers /v1/health%0a, and a list of exact paths let
+    # it through (S3-9's second review).
     rules = code(CADDYFILE)
-    (blocked,) = re.findall(r"^\s*@readiness path (.+)$", rules, flags=re.MULTILINE)
-    assert blocked.split() == ["/v1/health", "/v1/health/"]
+    block = re.search(r"@readiness \{\s*path (\S+)\s*not path (\S+)\s*\}", rules)
+    assert block is not None
+    refused, passed = block.groups()
     assert re.search(r"^\s*respond @readiness 404$", rules, flags=re.MULTILINE)
+    assert passed == "/v1/health/live"
+    assert refused.endswith("*") and refused.count("*") == 1
     routes = create_app(load_config(REAL_CONFIG), ServerSettings()).openapi()["paths"]
     assert {"/v1/health", "/v1/health/live"} <= routes.keys()
+    readiness, _, _ = compile_path("/v1/health")
+    assert readiness.match("/v1/health\n")  # the reason for the wildcard
+    for path in ("/v1/health", "/v1/health/", "/v1/health\n"):
+        assert path.startswith(refused.removesuffix("*")) and path != passed
 
 
 def test_caddy_s_ports_are_on_this_machine_until_the_bind_address_says_otherwise() -> None:
@@ -303,3 +313,12 @@ def test_the_build_context_is_an_allowlist_that_never_lets_dot_env_in() -> None:
     assert lines[0] == "*"
     assert not any(line.startswith("!") and ".env" in line for line in lines)
     assert not any(line in ("!corpus", "!corpus/", "!var", "!var/") for line in lines)
+    # Never src/ whole: the wheel takes any file in the package's folder, a .env among them,
+    # and the image installs the wheel. A new kind of file the package needs is added here.
+    assert [line for line in lines if line.startswith("!src")] == [
+        "!src/**/*.py",
+        "!src/rag_qa/py.typed",
+    ]
+    package = [p for p in (REPO_ROOT / "src").rglob("*") if p.is_file()]
+    needed = {p.name for p in package if p.suffix not in (".py", ".pyc")}
+    assert needed == {"py.typed"}

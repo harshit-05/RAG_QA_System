@@ -529,9 +529,16 @@ the same uid.
   `exec` asks the second.
 - **Each container's log is capped** at 50 MB (`docker compose logs` reads what is left), and
   Qdrant's usage statistics, which it sends its vendor by default, are off.
-- **A hung Qdrant** costs a question at most `deadline_s` + 1 s, 16 s, before its `503`: the
-  check of which index is live, before the retrieval, has that budget too. It covers each
-  request from its connection to its last byte, but not the lookup of Qdrant's host name.
+- **A hung Qdrant** costs a question at most `deadline_s` + 1 s, 16 s, at each step that needs
+  it. First comes the check of which index is live: a failure there is a `503`. Then the
+  retrieval, once the answer's stream has begun: a failure there is an `error` event. A Qdrant
+  that slows down before it hangs can cost both, and picking up a new index has a budget of its
+  own. Each covers a request from its connection to its last byte, but not the lookup of
+  Qdrant's host name.
+- **The stack's subnet is `172.31.9.0/24`,** so that Caddy can have a fixed address. If this host's
+  own network uses it (AWS's default VPC is `172.31.0.0/16`), change it in `compose.yaml`: the
+  subnet and its `ip_range`, Caddy's `ipv4_address`, and `RAG_API_TRUSTED_PROXIES`, which must be
+  that same address.
 
 **Two replicas:** set `RAG_APP_REPLICAS=2` in `.env`, then `docker compose up -d`. Every later
 `up` keeps the count, an upgrade's included. Caddy finds the replicas through Docker's DNS
@@ -541,6 +548,17 @@ another. Caddy 2.11 runs no health check of its own over replicas it discovers t
 replica's liveness is the image's `HEALTHCHECK`, which `docker compose ps` shows. The limits
 are those of [several replicas](#access): ingestion runs on one host, the slots and rate
 limits are each replica's own, and one Ollama queues every replica's answers.
+
+**Changing a secret or a setting in `.env`:** edit it, load it again, then recreate what uses it:
+
+```bash
+set -a; . ./.env; set +a     # a variable already in the shell wins over the file
+docker compose up -d
+```
+
+Without the first line, a shell that loaded the old `.env` hands compose the old values, and a
+token you replaced keeps working. To drop a variable, leave it empty rather than delete its line.
+Keys made with `rag-keys` need none of this: a revocation reaches the app within 5 s.
 
 **Upgrading the stack:** `git pull`, `docker compose build app`, `docker compose up -d`. When a
 release changes how documents are split or embedded, its notes say so, and an ingest follows.

@@ -2955,8 +2955,9 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
     the uid is `RAG_UID:RAG_GID`; the edge limit is `64KiB`; no `tls internal`, no `flush_interval`.
   - Caddy discovers the replicas (`dynamic a`) and runs no health check of its own: version 2.11
     has none for dynamic upstreams. Liveness is the image's `HEALTHCHECK`.
-  - Caddy answers 404 for `/v1/health` and passes `/v1/health/live`: readiness needs no key (DEC-23)
-    and says too much for the network. Its ports are on 127.0.0.1 until `RAG_BIND_ADDRESS` is set.
+  - Caddy answers 404 for `/v1/health*` and passes `/v1/health/live` alone: readiness needs no key
+    (DEC-23) and says too much for the network. A wildcard, since the app also answers
+    `/v1/health%0a`. Its ports are on 127.0.0.1 until `RAG_BIND_ADDRESS` is set.
   - `config.yaml` is mounted read-only over the image's copy.
   - TLS clients in the image trust certifi's bundle (`SSL_CERT_FILE`): the base has no CA store.
   - Qdrant serves no web UI and reports no usage; every service's log is capped.
