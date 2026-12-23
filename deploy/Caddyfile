@@ -20,6 +20,12 @@
 		max_size 64KiB
 	}
 
+	# Readiness needs no key and says a lot: when the last ingest ran, how many documents there
+	# are, which dependency is down. Out here it is a 404, whatever the method; only liveness,
+	# /v1/health/live, passes. README, "Deployment", has the command that reads it on the host.
+	@readiness path /v1/health /v1/health/
+	respond @readiness 404
+
 	# Each running replica, as Docker's DNS lists the app service, looked up again every 5 s,
 	# so `--scale app=2` balances over both and a stopped one drops out. Caddy 2.11 runs no
 	# active health check over a list it discovers (its healthchecks.go), so a replica's

@@ -494,10 +494,12 @@ the same uid.
 
 **What the stack sets.**
 
-- **The overlay `config.docker.yaml`** ([Overlays](#overlays)) names where Ollama and Qdrant
-  are on its network. `config.yaml` is built into the image: after an edit,
-  `docker compose build app`, then `up -d`. The overlay and the Caddyfile are mounted, and
-  read at start: after an edit, `docker compose up -d --force-recreate app` (or `caddy`).
+- **`config.yaml` is this checkout's,** mounted read-only over the copy in the image, so the
+  host's `rag-ingest` and the stack's ingest jobs work from one file. The overlay
+  `config.docker.yaml` ([Overlays](#overlays)) adds where Ollama and Qdrant are on the stack's
+  network. Both, and the Caddyfile, are read at start: after an edit,
+  `docker compose up -d --force-recreate app` (or `caddy`). Some edits need more
+  ([Changing a model](#changing-a-model-in-the-stack)).
 - **The app runs as `RAG_UID:RAG_GID`,** with a read-only filesystem: it writes only to
   `var/`, which is mounted as a folder with the keys file in it, and to `/tmp`.
 - **Caddy's address is the one trusted proxy** (`RAG_API_TRUSTED_PROXIES`). The app's port is
@@ -510,7 +512,23 @@ the same uid.
 - **A name of your own:** set `RAG_SITE_ADDRESS` in `.env`. A local name (`localhost`,
   `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, an IP address) gets a certificate
   from Caddy's own CA, whose root is the file copied above. A public name gets one from
-  Let's Encrypt, with ports 80 and 443 reachable from the internet.
+  Let's Encrypt.
+- **Caddy's ports are on `127.0.0.1` only,** until `RAG_BIND_ADDRESS` in `.env` says otherwise.
+  **A public site needs both:** `RAG_SITE_ADDRESS`, its name, and `RAG_BIND_ADDRESS=0.0.0.0`,
+  every interface. With the name alone, Let's Encrypt cannot reach Caddy on ports 80 and 443,
+  and there is no certificate.
+- **Readiness stays inside.** Caddy answers `404` for `/v1/health`, which needs no key and says
+  when the last ingest ran, how many documents there are and which dependency is down. It
+  passes `/v1/health/live`. On the host, this prints the status and the body, a `503`'s too:
+
+  ```bash
+  docker compose exec app python -c "import http.client; c = http.client.HTTPConnection('127.0.0.1', 8000); c.request('GET', '/v1/health'); r = c.getresponse(); print(r.status, r.read().decode())"
+  ```
+
+  An alert that names `/v1/health` means this command. With two replicas, `--index 2` after
+  `exec` asks the second.
+- **Each container's log is capped** at 50 MB (`docker compose logs` reads what is left), and
+  Qdrant's usage statistics, which it sends its vendor by default, are off.
 - **A hung Qdrant** costs a question at most `deadline_s` + 1 s, 16 s, before its `503`: the
   check of which index is live, before the retrieval, has that budget too.
 
@@ -521,6 +539,9 @@ another. Caddy 2.11 runs no health check of its own over replicas it discovers t
 replica's liveness is the image's `HEALTHCHECK`, which `docker compose ps` shows. The limits
 are those of [several replicas](#access): ingestion runs on one host, the slots and rate
 limits are each replica's own, and one Ollama queues every replica's answers.
+
+**Upgrading the stack:** `git pull`, `docker compose build app`, `docker compose up -d`. When a
+release changes how documents are split or embedded, its notes say so, and an ingest follows.
 
 **The observability profile** adds Jaeger (`http://127.0.0.1:16686`), Prometheus
 (`http://127.0.0.1:9090`), which scrapes every replica, and Alertmanager
@@ -545,6 +566,34 @@ then exits with status 143: the SIGTERM ended it, as service managers expect, an
 compose gives it passes that status on. A second SIGTERM does not hurry it. 137 would mean
 Docker killed it after `stop_grace_period`, 30 s, which covers the 5 s and a trace collector
 that does not answer.
+
+### Changing a model in the stack
+
+Recreating the app picks up an edit of `config.yaml`, but the models are elsewhere:
+
+- **Another embedder or reranker:** `docker compose build app`, then `docker compose up -d`. The
+  image carries the models `config.yaml` named when it was built, and runs offline. Without the
+  build the app restarts in a loop, exiting 2, and its log says it "couldn't connect to
+  'https://huggingface.co'": the model is not in the image. A new embedder also needs a
+  `rag-ingest`, as it does anywhere.
+- **Another llm:** pull it into the stack's Ollama first,
+  `docker compose exec ollama ollama pull phi3`, then recreate the app. `ollama-pull` fetches
+  `mistral` alone, and without its model the app restarts in a loop, exiting 2.
+- **Another CPU:** every Ollama llm in `config.yaml` sets `num_thread: 10`, the physical cores
+  of the machine it was measured on. Set your own number, in `config.docker.yaml` if only the
+  stack runs there.
+- **The model unloads after five idle minutes,** Ollama's default, and the next question waits
+  for a reload and a full prefill. `OLLAMA_KEEP_ALIVE` on the `ollama` service changes that, at
+  the cost of about 5 GB held for as long.
+- **A GPU:** give the `ollama` service one in a `compose.override.yaml`, which compose reads by
+  itself. The host needs the NVIDIA Container Toolkit. This has not been tried here, where
+  there is no GPU:
+
+  ```yaml
+  services:
+    ollama:
+      deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
+  ```
 
 ## Configuration
 
@@ -710,12 +759,14 @@ complete. To serve it again without re-ingesting, point the alias at it (here at
 `rag_qa--gen-20261017T120000123456Z-1a2b3c4d`):
 
 ```bash
+set -a; . ./.env; set +a     # RAG_QDRANT_API_KEY, which the stack's Qdrant requires
 curl -s -X POST 127.0.0.1:6333/collections/aliases -H 'content-type: application/json' \
-     -d '{"actions": [{"create_alias": {"collection_name": "rag_qa--gen-20261017T120000123456Z-1a2b3c4d", "alias_name": "rag_qa"}}]}'
+     -H "api-key: $RAG_QDRANT_API_KEY" -d '{"actions": [{"create_alias": {"collection_name": "rag_qa--gen-20261017T120000123456Z-1a2b3c4d", "alias_name": "rag_qa"}}]}'
 ```
 
 Or run `rag-ingest`, which publishes a new generation, and keeps the complete ones it finds
-when there is no alias. `curl -s 127.0.0.1:6333/aliases` shows where the alias points, and
+when there is no alias. With the same `-H "api-key: $RAG_QDRANT_API_KEY"`,
+`curl -s 127.0.0.1:6333/aliases` shows where the alias points, and
 `curl -s 127.0.0.1:6333/collections` lists the generations.
 
 ## Evaluation

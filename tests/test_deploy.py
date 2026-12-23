@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 from conftest import REAL_CONFIG, REPO_ROOT
 
+from rag_qa.api.app import create_app
 from rag_qa.api.limits import MAX_BODY_BYTES
 from rag_qa.api.server import GRACEFUL_SHUTDOWN_S
 from rag_qa.config import load_config
@@ -125,6 +126,45 @@ def test_caddy_s_body_limit_is_the_app_s() -> None:
     (size,) = re.findall(r"max_size (\S+)", CADDYFILE)
     assert MAX_BODY_BYTES % 1024 == 0
     assert size == f"{MAX_BODY_BYTES // 1024}KiB"
+
+
+def test_caddy_keeps_readiness_inside_and_passes_liveness() -> None:
+    # /v1/health needs no key (DEC-23) and names the live generation, the document count and
+    # what is down. A path matcher with no wildcard is exact, so /v1/health/live is not in it.
+    rules = code(CADDYFILE)
+    (blocked,) = re.findall(r"^\s*@readiness path (.+)$", rules, flags=re.MULTILINE)
+    assert blocked.split() == ["/v1/health", "/v1/health/"]
+    assert re.search(r"^\s*respond @readiness 404$", rules, flags=re.MULTILINE)
+    routes = create_app(load_config(REAL_CONFIG), ServerSettings()).openapi()["paths"]
+    assert {"/v1/health", "/v1/health/live"} <= routes.keys()
+
+
+def test_caddy_s_ports_are_on_this_machine_until_the_bind_address_says_otherwise() -> None:
+    # The default site is localhost, which only this machine can use.
+    assert SERVICES["caddy"]["ports"] == [
+        "${RAG_BIND_ADDRESS:-127.0.0.1}:80:80",
+        "${RAG_BIND_ADDRESS:-127.0.0.1}:443:443",
+    ]
+    for name, service in SERVICES.items():
+        for port in service.get("ports", []):
+            assert port.startswith(("127.0.0.1:", "${RAG_BIND_ADDRESS:-127.0.0.1}:")), name
+
+
+def test_the_app_reads_this_checkout_s_config_over_the_image_s_copy() -> None:
+    # One config.yaml for the host's rag-ingest and the stack's ingest jobs. The image keeps a
+    # copy at the same path: its models are that one's, and CI's smoke run mounts nothing.
+    assert "./config.yaml:/app/config.yaml:ro" in APP["volumes"]
+    assert "COPY config.yaml /app/config.yaml" in code(DOCKERFILE)
+
+
+def test_every_service_s_log_is_capped() -> None:
+    for name, service in SERVICES.items():
+        assert service["logging"]["driver"] == "json-file", name
+        assert {"max-size", "max-file"} <= service["logging"]["options"].keys(), name
+
+
+def test_qdrant_reports_no_usage_to_its_vendor() -> None:
+    assert SERVICES["qdrant"]["environment"]["QDRANT__TELEMETRY_DISABLED"] == "true"
 
 
 def test_the_pulled_model_is_the_one_the_config_answers_with() -> None:

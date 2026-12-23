@@ -13,6 +13,14 @@
 # Every image is pinned by its index digest, each checked as DEC-24's table says, on
 # 2026-10-27 unless noted. A tag can be moved; a digest cannot.
 
+# Docker keeps a container's whole output unless told otherwise, and the app's health check
+# alone logs a line every 15 s: 50 MB a container at most, the oldest dropped first.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   # Qdrant v1.19.2's unprivileged image (uid 1000): the plain one runs as root, and a volume a
   # root container wrote stays root's (design review 2). Docker Hub only: the age rule, and it
@@ -30,6 +38,9 @@ services:
       # No web UI: the dashboard at /dashboard is served without the key, and its bundle
       # carries Node packages with advisories (S3-9's weekly scan). Nothing here uses it.
       QDRANT__SERVICE__ENABLE_STATIC_CONTENT: "false"
+      # Qdrant reports usage statistics to its vendor unless told not to (its default at
+      # v1.19.2). Nothing leaves this host unless the hosted fallback is on.
+      QDRANT__TELEMETRY_DISABLED: "true"
     volumes:
       # The index: every generation, behind the alias rag-ingest switches. Removing the
       # volume removes the index; rag-ingest builds it again from the corpus.
@@ -49,6 +60,7 @@ services:
       retries: 12
     networks: [stack]
     restart: unless-stopped
+    logging: *logging
 
   # Ollama 0.22.1, this host's version, so ADR-025's model digests carry over (DEC-24). Docker
   # Hub only: the age rule (released 2026-04-28; no advisory names 0.22.1). It keeps its own
@@ -64,6 +76,7 @@ services:
       retries: 12
     networks: [stack]
     restart: unless-stopped
+    logging: *logging
 
   # The model pipeline.query.llm names (tests/test_deploy.py holds the two together), pulled
   # once: a later `up` finds it and asks the registry nothing.
@@ -78,6 +91,7 @@ services:
         condition: service_healthy
     networks: [stack]
     restart: "no"
+    logging: *logging
 
   # rag-serve, from the Dockerfile. No port is published: only Caddy reaches it, and so
   # RAG_API_TRUSTED_PROXIES can name Caddy's one address. A published port's connections come
@@ -125,7 +139,12 @@ services:
         bind:
           create_host_path: false
       - ./corpus:/app/corpus:ro
-      # Read once, at start; after an edit, `docker compose up -d --force-recreate app`.
+      # The host's config.yaml over the image's copy, so rag-ingest here and an ingest job there
+      # split and embed alike. The image keeps its copy: its build bakes in the models that one
+      # names, and the runtime is offline, so another embedder or reranker needs a rebuild.
+      # Both files are read once, at start; after an edit, `docker compose up -d
+      # --force-recreate app`.
+      - ./config.yaml:/app/config.yaml:ro
       - ./config.docker.yaml:/app/config.docker.yaml:ro
     depends_on:
       qdrant:
@@ -138,6 +157,7 @@ services:
     stop_grace_period: 30s
     networks: [stack]
     restart: unless-stopped
+    logging: *logging
 
   # Caddy 2.11.9: TLS at the edge and the replicas behind it (DEC-24). A Docker Official
   # Image, rebuilt for base updates under the same tag: this digest, of 2026-11-05, is built
@@ -146,8 +166,10 @@ services:
   caddy:
     image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     ports:
-      - "80:80"
-      - "443:443"
+      # This machine only, until RAG_BIND_ADDRESS says otherwise. A public site sets it as well
+      # as RAG_SITE_ADDRESS, or Let's Encrypt cannot reach Caddy (README, "Deployment").
+      - "${RAG_BIND_ADDRESS:-127.0.0.1}:80:80"
+      - "${RAG_BIND_ADDRESS:-127.0.0.1}:443:443"
     environment:
       RAG_SITE_ADDRESS: ${RAG_SITE_ADDRESS:-localhost}
     volumes:
@@ -163,6 +185,7 @@ services:
       stack:
         ipv4_address: 172.31.9.10
     restart: unless-stopped
+    logging: *logging
 
   # The observability profile (NFR-10, DEC-22, S3-7b's files), the UIs on loopback only.
   # Each is the image deploy-config checks the files with, the same digest on Quay.
@@ -173,6 +196,7 @@ services:
       - "127.0.0.1:16686:16686"
     networks: [stack]
     restart: unless-stopped
+    logging: *logging
 
   prometheus:
     image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
@@ -185,6 +209,7 @@ services:
       - prometheus-data:/prometheus
     networks: [stack]
     restart: unless-stopped
+    logging: *logging
 
   alertmanager:
     image: prom/alertmanager:v0.34.2@sha256:39d8bb3966c694a124428a3a88fbcffd40bd069129ecd47c059f8a3f17c55f3b
@@ -197,6 +222,7 @@ services:
       - alertmanager-data:/alertmanager
     networks: [stack]
     restart: unless-stopped
+    logging: *logging
 
 networks:
   # A subnet of its own, so that Caddy can have a fixed address. Docker gives every other
