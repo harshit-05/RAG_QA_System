@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Todo |
+| **Status** | In progress. Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. |
 | **Closes** | SRS §11 (CI: container build and vulnerability scan, merges blocked on red; containerization; config management); SRS §8.3 (environment overlays); SRS §9 LLM05 (the image scanned); DEC-24; backlog: the Docker image's install, its stop signal and a forced stop; the audit-gate policy; TLS; the retrieval deadline that is not a hard bound (moved from S3-7); the model loader's progress bar in JSON logs (S3-7); the name-based no-secrets rule and the Qdrant URL in a job's error text (moved from S3-8) |
 | **Depends on** | S3-8 |
 | **Model** | Opus 5.5 at max effort (Docker and CI surface new to this repository, with known traps: the torch variant, PID 1's signals, SSE through a proxy) |
@@ -286,6 +286,80 @@ gh pr checks                                               # container and deplo
 - **`.env.example` holds names only.**
 - **One uid, the keys file in `var/`, and Caddy the only trusted proxy** (design review 2).
 - **Each pin's comment** says how it was checked, as DEC-24's recipe and table require.
+
+## Plan (approved 2026-10-27)
+
+Approved by the maintainer, with both open questions taken as recommended (Q1, Q2). This
+section is the record to cross-check the work against. The full plan, with its recipes, is
+`~/.claude/plans/pasted-content-id-6600-read-claude-md-lovely-knuth.md`; a departure from it
+goes under "Deviation from plan".
+
+**Step 0: the live alias.** Found read-only. `rag_qa` named a generation of 7 fake points that
+a run from this host published at 2026-10-26T19:45:33Z (STATUS.md, "Now"; caveat 43). The
+maintainer points it back before S3-9's parity check. Every probe in this story uses
+`:memory:` or a throwaway Qdrant, and the stack's drill a compose project of its own.
+
+**What the plan found, checking the design against the tools as they are:**
+
+- **Caddy 2.11.7 runs no active health checks for dynamic upstreams.** Its source says so at
+  the tag (`healthchecks.go:46`). Q1, the maintainer: Caddy discovers the replicas, and
+  liveness is the image's `HEALTHCHECK`. Verification's "Caddy's health check keeps both
+  replicas" becomes: both replicas serve, and one killed costs no failed request.
+- **`flush_interval -1` is not needed:** Caddy flushes every `text/event-stream` response at
+  once (`streaming.go`). Its docs say `-1` keeps the backend request alive after the client
+  leaves; the source at v2.11.7 does not, but nothing is gained by setting it.
+- **`max_size 64KB` is 64,000 bytes** (go-humanize). The app's limit is 65,536, so `64KiB`.
+- **Qdrant 1.19.2 treats an empty API key as no key,** with a warning only. So compose
+  refuses an empty `RAG_QDRANT_API_KEY` (`:?`).
+- **`UID` and `GID` misfire in `.env`:** bash prints "readonly variable" on every load, and
+  zsh calls `setuid` (from a root shell it would switch users). So they are `RAG_UID` and
+  `RAG_GID`.
+- **`env_file: .env` would carry host-only settings into the app,** a `RAG_QDRANT_URL` that
+  beats the overlay among them. The app gets an `environment:` allowlist instead.
+- **`rag-serve` checks Qdrant and Ollama's `/api/tags` before it listens,** so CI's smoke run
+  has a Qdrant service and a stub that lists `mistral:latest`.
+- **`setup-buildx-action`'s BuildKit image is unpinned by default:** pinned by digest.
+- **`caddy:2.11.7` resolves to a new digest,** `sha256:504a44d7…`. It is the same
+  `caddy-docker` commit `9234f578` and the same `CADDY_VERSION`, rebuilt by docker-library on
+  2026-10-21 over a newer base. Q2, the maintainer: adopt it, and note in DEC-24's table that
+  an Official Image's tag pins the source, not the digest.
+- **"https unless loopback" applies to the hosted fallback only:** Ollama is
+  `http://ollama:11434` on compose's network.
+- **CI already runs on Ubuntu 26.04;** Trivy v0.75.0's asset digest is still `c6e65abd…3f3f`;
+  and no fingerprint part moves (`base_url` is a runtime key, the store's `url` unhashed).
+
+| # | Decision |
+| --- | --- |
+| D1 | **The image:** four stages (uv, build, models, runtime), every base by digest, no `# syntax=` line. Install `uv sync --locked --no-dev --no-install-project`, then `--no-editable`, and fail unless torch is `+cpu` with no `nvidia-*`. The models are built from `config.yaml` into `/opt/hf`, readable by all. The runtime is offline and needs no apt: `HF_HUB_OFFLINE=1`, `HF_HUB_DISABLE_PROGRESS_BARS=1`, `USER 65532` by default, a Python `HEALTHCHECK` on `/v1/health/live`, `rag-serve --host 0.0.0.0`. |
+| D2 | **`.dockerignore` is an allowlist,** so `.env` and the corpus can never enter the context. |
+| D3 | **The fallback extra is a build argument,** `RAG_IMAGE_EXTRAS`, off by default; CI builds and scans the default. |
+| D4 | **`RAG_CONFIG_OVERLAY`:** deep-merged over the base before validation (mappings merge; lists, scalars and `null` replace), paths anchored to the base's folder, nothing loaded unless named. `config.docker.yaml` sets the Ollama entries' `base_url` and the store's `url`. |
+| D5 | **Compose:** a `stack` network, `172.31.9.0/24`, dynamic addresses from `.128/25`, Caddy fixed at `.10`. **Qdrant** needs its key. **Ollama** 0.22.1, with a one-shot pull. **The app:** `init`, `user: "${RAG_UID}:${RAG_GID}"`, `read_only` with a tmpfs `/tmp`, `stop_grace_period: 30s`, no port, mounting `./var`, `./corpus` (read-only) and the overlay; its environment an allowlist, the metrics on 9464, `OTEL_EXPORTER_OTLP_ENDPOINT` from `.env`. The `observability` profile runs S3-7b's files. |
+| D6 | **The Caddyfile:** HTTP/1.1 and 2 only; the site from `RAG_SITE_ADDRESS` (the internal CA for local names, ACME for a public one); `request_body max_size 64KiB`; `reverse_proxy` over `dynamic a app 8000`, `least_conn`, a refused connection tried on another replica. |
+| D7 | **The deadline is a hard bound:** a qdrant-client middleware caps every request inside a deadline at `max(1 s, min(timeout_s, remaining))`; the bound is `deadline_s` + 1 s. |
+| D8 | **The no-secrets rule** (breaking): key names normalised (case, `-`→`_`); credential names and suffixes refused at any depth (`api_key`, `apikey`, `authorization`, `proxy_authorization`, `token`, `password`, `secret`, and `_api_key`, `_apikey`, `_token`, `_password`, `_secret`); the fallback's `base_url` `https` unless loopback. Best-effort, by name. |
+| D9 | **The Qdrant URL in a job's error stays:** an internal name in the stack, read by `ingest` keys only. |
+| D10 | **The writer lock:** a `PermissionError` on `var/` or `ingest.lock` is `StateUnusableError`, exit 2, naming the file and the one-uid rule. |
+| D11 | **`rag-serve`'s cleartext warning** names README's "Deployment". |
+| D12 | **Signals:** 143 under `init`; `stop_grace_period` covers a dead collector. The checks are recorded. |
+| D13 | **CI:** a `container` job (buildx and build-push by SHA, a smoke run read-only under another uid, Trivy by hash, image and repository scans); the `eval` Audit step; the compose check in `deploy-config`; a weekly run and `workflow_dispatch`; `scan-images` over the 8 third-party images, never required; every runner on `ubuntu-26.04`. |
+| D14 | **`.trivyignore.yaml`:** statements and `expired_at` at most 90 days out. pypdf's entries end with caveat 37's exception. |
+| D15 | **The lock:** the `langchain` and `pillow` moves only, tried in a scratch copy first. Anything else moving stops the story for the maintainer. |
+| D16 | **Pins** by DEC-24's recipe, each with its check beside it. |
+| D17 | **Tie tests** hold compose, `.env.example`, the Caddyfile, `prometheus.yml`, `config.yaml` and the app's limits together, and every image pinned by digest. |
+| D18 | **Docs:** README's "Deployment"; the Quickstart and the upgrade note; ARCHITECTURE's notes; caveats 32, 33 and 39; CLAUDE.md's environment facts. |
+| D19 | **Breaking:** the config rule (D8), and compose's Qdrant key, `RAG_UID` and `RAG_GID` (D5). |
+
+**The backlog lines that lead with S3-9.**
+
+- **Folded in:** the runner pin, the image's fallback extra, Pillow, the deadline bound, the
+  loader's progress bar, the app's environment for S3-7b's files, the name-based rule, and the
+  Qdrant URL in a job's error (kept).
+- **Stay:** the body parsed before authentication (its trigger is unmet: Caddy caps the body,
+  but has no rate limiter without a plugin), and the stale `stream_options` assertion (no
+  check here runs `test_fallback_openai.py`).
+
+**Nothing hashed moves:** `rag-eval check` stays 0, and the contexts IDENTICAL to S3-2's.
 
 ## Discovered
 
