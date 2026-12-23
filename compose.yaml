@@ -27,6 +27,9 @@ services:
       # Required, and never empty: Qdrant 1.19.2 reads an empty key as none at all, and
       # serves everyone (src/common/auth/mod.rs).
       QDRANT__SERVICE__API_KEY: ${RAG_QDRANT_API_KEY:?set RAG_QDRANT_API_KEY in .env (README, "Deployment")}
+      # No web UI: the dashboard at /dashboard is served without the key, and its bundle
+      # carries Node packages with advisories (S3-9's weekly scan). Nothing here uses it.
+      QDRANT__SERVICE__ENABLE_STATIC_CONTENT: "false"
     volumes:
       # The index: every generation, behind the alias rag-ingest switches. Removing the
       # volume removes the index; rag-ingest builds it again from the corpus.

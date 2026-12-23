@@ -505,7 +505,8 @@ the same uid.
   nor are the metrics' (9464), which carry no key.
 - **Qdrant needs `RAG_QDRANT_API_KEY`,** and compose refuses an empty one: Qdrant would read it
   as no key at all. Its port is on `127.0.0.1` only, for the host's CLI. A `curl` of its API
-  passes `-H "api-key: $RAG_QDRANT_API_KEY"`; `/readyz` needs none.
+  passes `-H "api-key: $RAG_QDRANT_API_KEY"`; `/readyz` needs none. Its web UI is off
+  (`/dashboard` answers 404): it is served without the key, and nothing here uses it.
 - **A name of your own:** set `RAG_SITE_ADDRESS` in `.env`. A local name (`localhost`,
   `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, an IP address) gets a certificate
   from Caddy's own CA, whose root is the file copied above. A public name gets one from

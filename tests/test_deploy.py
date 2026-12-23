@@ -62,6 +62,12 @@ def test_the_required_variables_stop_compose_when_empty() -> None:
     assert re.fullmatch(r"\$\{RAG_UID:\?[^}]*\}:\$\{RAG_GID:\?[^}]*\}", APP["user"])
 
 
+def test_qdrant_serves_no_web_ui() -> None:
+    # Its dashboard is served without the key, and the weekly scan's ignores for the Node
+    # packages in its bundle say it is never served (.trivyignore.images.yaml).
+    assert SERVICES["qdrant"]["environment"]["QDRANT__SERVICE__ENABLE_STATIC_CONTENT"] == "false"
+
+
 def test_caddy_is_the_one_trusted_proxy_and_the_app_publishes_no_port() -> None:
     # DEC-23: X-Forwarded-For is believed from Caddy's own address, never the network's range,
     # and a published port's connections would come from the network's gateway, inside it.
