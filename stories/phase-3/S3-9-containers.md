@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Implemented and drilled 2026-12-23; its PR is next. Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
+| **Status** | Implemented and drilled 2026-12-23; PR #29. Its first review is done, its three findings fixed (below, "First review"); the second is next. Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
 | **Closes** | SRS §11 (CI: container build and vulnerability scan, merges blocked on red; containerization; config management); SRS §8.3 (environment overlays); SRS §9 LLM05 (the image scanned); DEC-24; backlog: the Docker image's install, its stop signal and a forced stop; the audit-gate policy; TLS; the retrieval deadline that is not a hard bound (moved from S3-7); the model loader's progress bar in JSON logs (S3-7); the name-based no-secrets rule and the Qdrant URL in a job's error text (moved from S3-8) |
 | **Depends on** | S3-8 |
 | **Model** | Opus 5.5 at max effort (Docker and CI surface new to this repository, with known traps: the torch variant, PID 1's signals, SSE through a proxy) |
@@ -466,7 +466,8 @@ with its own volumes, `var/`, ports and key; the live Qdrant was only read. Logs
 **Against the plan itself:**
 
 - **D1:** the image also carries a CA bundle, certifi's.
-- **D7:** the API's alias read needed a deadline of its own.
+- **D7:** the API's alias read needed a deadline of its own; and capping httpx's timeouts was no hard
+  bound, so a network backend holds the whole request to one end ("First review").
 - **D14:** the third-party images' ignores are a file of their own, with an expiry about a month out,
   not 90 days (maintainer).
 - **D15:** the lock moved 13 packages beyond the two named moves, and transformers' advisory is
@@ -478,6 +479,29 @@ with its own volumes, `var/`, ports and key; the live Qdrant was only read. Logs
   Qdrant's telemetry (the four decisions above). Qdrant's web UI is off too (maintainer).
 - **More commits than nine:** the drill's two fixes, the bumps and the review's decisions.
 - **Model:** the close-out, from 2026-12-23, ran on Opus 5.6.
+
+## First review (2026-12-23, Opus 5.6, on `b852358`)
+
+No blocker. Three findings, each reproduced by a test that failed on `b852358`, then fixed:
+
+1. **The deadline was no hard bound.** httpx's timeouts are per phase, and the read's starts again
+   with each piece received: a slow connection left the read a full timeout more, and an answer sent a
+   byte at a time held the retrieval lock for as long as it lasted. The middleware now sets one end
+   for the whole request, and `vectorstore._BoundedBackend`, under httpx's pools, holds each socket
+   operation to it. A host's addresses share what is left. Not covered: a host name's lookup, which
+   takes no timeout. `httpcore` is now a declared dependency; no locked version moved. httpx has no
+   public way to name a backend, so this uses its private `_pool`, and a release that renames it
+   fails at the first `connect`.
+2. **A full thread pool made a healthy Qdrant look down.** The alias read's budget started before a
+   worker thread was free, so the wait counted against Qdrant. It starts in the thread now.
+3. **A plain `up` dropped the second replica.** `--scale app=2` holds for one command, and README's
+   upgrade steps do not repeat it. The count is `RAG_APP_REPLICAS` in `.env`, 1 unless set.
+
+**Run after the fixes:** the hermetic suite; ruff, format, mypy, `uv lock --check`; `rag-eval check`,
+exit 0; the `qdrant_server` tests on a throwaway Qdrant, 11 passed; `docker compose config`, one
+replica by default and two when set. Eight mutants of the new code: seven caught, and an assertion
+added for the eighth. **Not run again:** the image build, left to CI's `container` job, and the drill
+on the live stack.
 
 ## Pre-v1.0 review (2026-11-15, Fable 5.2, on the uncommitted tree)
 

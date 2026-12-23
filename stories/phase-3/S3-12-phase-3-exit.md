@@ -30,7 +30,7 @@ design review 1). The docs then describe v1.0 as delivered, and 1.0.0 is release
      through `rag-query` on the host. The host shell loads `.env` first, for Qdrant's key
      (caveat 32), and one Ollama is stopped before the host run: `rag-query` talks to the
      host's, while the stack's holds mistral too (caveat 8);
-  3. `--scale app=2`: both replicas serve the new generation, and either one reports the
+  3. `RAG_APP_REPLICAS=2` in `.env`, then `docker compose up -d`: both replicas serve the new generation, and either one reports the
      job;
   4. a client dropped through Caddy, during the prefill and mid-stream: our connection to
      Ollama closes within about 1 s each time (DEC-14);

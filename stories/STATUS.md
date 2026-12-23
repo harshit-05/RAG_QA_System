@@ -5,8 +5,12 @@
 
 ## Now
 
-**Next action: S3-9's PR** (`feat/s3-9-containers`), then its two reviews. S3-9 is implemented and
+**Next action: S3-9's second review** (PR #29, `feat/s3-9-containers`). S3-9 is implemented and
 drilled (2026-12-23); the story has the verification record.
+
+- **Its first review is done (2026-12-23):** no blocker, three findings, all fixed on the PR (the
+  story, "First review"). The retrieval deadline now bounds a whole request, a full thread pool no
+  longer makes a healthy Qdrant look down, and the replica count is `RAG_APP_REPLICAS` in `.env`.
 
 - **What it built:** the image, the compose stack with TLS at Caddy, `RAG_CONFIG_OVERLAY`, CI's
   `container` job with Trivy, the `eval` extra's audit, and a weekly run.
@@ -1853,7 +1857,7 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-7](phase-3/S3-7-observability.md) | Structured logs, metrics and the capacity benchmarks | NFR-10 (logs, metrics), NFR-1, NFR-2 (a), NFR-3, DEC-22 (logs, metrics) | S3-6 | Done 2026-10-25 (PR #25, merged 2026-10-25) |
 | [S3-7b](phase-3/S3-7b-traces-alerts.md) | Traces and alerts | NFR-10 (traces), DEC-22 (traces, alerts) | S3-7 | Done 2026-10-26 (PR #26, merged 2026-10-26; a fix after it, PR #27, merged 2026-10-26) |
 | [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`) |
-| [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Implemented and drilled 2026-12-23; PR to open |
+| [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Implemented and drilled 2026-12-23; PR #29, first review done, second to come |
 | F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. Today it stays silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Todo: a fix PR after S3-9 and before S3-12 (maintainer, 2026-12-23) |
 | [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Todo |
 | [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
