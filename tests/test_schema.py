@@ -559,9 +559,65 @@ def test_every_offending_entry_is_named_at_once() -> None:
             "embedders.evil.items[0].api_key",
             id="inside a list",
         ),
+        # S3-9 (the backlog's name-based rule): hyphens read as underscores, and the other
+        # names a secret goes by, a header's included.
+        pytest.param(
+            "llms",
+            {"_target_": "rag_qa.stub.LLM", "default_headers": {"X-API-Key": "sk-sentinel"}},
+            "llms.evil.default_headers.X-API-Key",
+            id="a hyphenated header",
+        ),
+        pytest.param(
+            "llms",
+            {"_target_": "rag_qa.stub.LLM", "default_headers": {"Authorization": "sk-sentinel"}},
+            "llms.evil.default_headers.Authorization",
+            id="an Authorization header",
+        ),
+        pytest.param(
+            "llms",
+            {"_target_": "rag_qa.stub.LLM", "headers": {"Proxy-Authorization": "sk-sentinel"}},
+            "llms.evil.headers.Proxy-Authorization",
+            id="a proxy's Authorization header",
+        ),
+        pytest.param(
+            "llms",
+            {"_target_": "rag_qa.stub.LLM", "api-key": "sk-sentinel"},
+            "llms.evil.api-key",
+            id="api-key",
+        ),
+        pytest.param(
+            "llms",
+            {"_target_": "rag_qa.stub.LLM", "apikey": "sk-sentinel"},
+            "llms.evil.apikey",
+            id="apikey",
+        ),
+        pytest.param(
+            "embedders",
+            {"_target_": "rag_qa.stub.E", "model_kwargs": {"token": "sk-sentinel"}},
+            "embedders.evil.model_kwargs.token",
+            id="a token",
+        ),
+        pytest.param(
+            "embedders",
+            {"_target_": "rag_qa.stub.E", "HF_TOKEN": "sk-sentinel"},
+            "embedders.evil.HF_TOKEN",
+            id="a provider's token",
+        ),
+        pytest.param(
+            "vector_stores",
+            {"_target_": "rag_qa.stub.Store", "password": "sk-sentinel"},
+            "vector_stores.evil.password",
+            id="a password",
+        ),
+        pytest.param(
+            "llms",
+            {"_target_": "rag_qa.stub.LLM", "client_kwargs": {"client_secret": "sk-sentinel"}},
+            "llms.evil.client_kwargs.client_secret",
+            id="a client secret",
+        ),
     ],
 )
-def test_an_api_key_anywhere_in_the_components_is_refused_without_its_value(
+def test_a_credential_anywhere_in_the_components_is_refused_without_its_value(
     kind: str, entry: dict[str, Any], where: str
 ) -> None:
     # A config file is committed, and the repository is public: a key comes from the
@@ -571,13 +627,26 @@ def test_an_api_key_anywhere_in_the_components_is_refused_without_its_value(
     with pytest.raises(ValidationError) as exc:
         RagConfig.model_validate(with_entry(kind, "evil", entry))
     message = " ".join(detail["msg"] for detail in exc.value.errors())
-    assert f"{where}: an API key in a config file would be committed" in message
+    assert f"{where}: a credential in a config file would be committed" in message
     assert "RAG_FALLBACK_API_KEY" in message and "RAG_QDRANT_API_KEY" in message
     assert "sk-sentinel" not in message
 
 
-@pytest.mark.parametrize("name", ["api_keys", "key", "token_api", "apikey"])
-def test_other_names_are_not_api_keys(name: str) -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        "api_keys",
+        "key",
+        "token_api",
+        "tokens",
+        "max_tokens",
+        "max_completion_tokens",
+        "num_predict",
+        "secret_santa",
+        "password_hint_shown",
+    ],
+)
+def test_other_names_are_not_credentials(name: str) -> None:
     RagConfig.model_validate(with_entry("llms", "fine", {"_target_": "rag_qa.stub.L", name: 1}))
 
 
@@ -675,6 +744,54 @@ def test_a_fallback_that_could_hide_a_failure_or_its_destination_is_refused(
     ) as exc:
         RagConfig.model_validate(with_fallback(entry))
     assert said in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://api.example.test/v1",
+        "HTTPS://api.example.test/v1",
+        "http://localhost:1234/v1",
+        "http://127.0.0.1:8080/v1",
+        "http://127.8.9.10/v1",
+        "http://[::1]:8080/v1",
+    ],
+)
+def test_a_fallback_over_https_or_to_this_machine_loads(base_url: str) -> None:
+    RagConfig.model_validate(with_fallback({**SPARE, "base_url": base_url}))
+
+
+@pytest.mark.parametrize(
+    ("base_url", "said"),
+    [
+        ("http://api.example.test/v1", "is not https (http, to api.example.test)"),
+        ("http://10.0.0.5:8080/v1", "is not https (http, to 10.0.0.5)"),
+        ("http://gpu-box.local:8000/v1", "is not https (http, to gpu-box.local)"),
+        ("ftp://localhost/v1", "is not https (ftp, to localhost)"),
+        ("api.example.test/v1", "is not https (no scheme, to no host)"),
+        ("https:///v1", "is not https (https, to no host)"),
+        ("https://user:pw-sentinel@api.example.test/v1", "carries a user or a password"),
+        ("https://pw-sentinel@api.example.test/v1", "carries a user or a password"),
+        ("http://[::1/v1", "is not a URL"),
+    ],
+)
+def test_a_fallback_that_would_send_its_key_in_clear_is_refused_without_its_address(
+    base_url: str, said: str
+) -> None:
+    # The fallback receives RAG_FALLBACK_API_KEY and every question's chunks (S3-9, the
+    # backlog's name-based rule). Ollama's entries are not held to it: on compose's network
+    # they are http://ollama:11434.
+    with pytest.raises(ValidationError) as exc:
+        RagConfig.model_validate(with_fallback({**SPARE, "base_url": base_url}))
+    message = " ".join(detail["msg"] for detail in exc.value.errors())
+    assert "pipeline.query.fallback_llm 'components.llms.spare'" in message
+    assert said in message
+    assert "pw-sentinel" not in message
+
+
+def test_an_ollama_model_over_http_to_another_host_loads() -> None:
+    entry = {"_target_": "langchain_ollama.ChatOllama", "base_url": "http://ollama:11434"}
+    RagConfig.model_validate(with_entry("llms", "stack", entry))
 
 
 def test_the_fallback_must_be_another_model_than_the_one_it_backs() -> None:

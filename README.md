@@ -522,10 +522,19 @@ could change what tier 2 hashes without anyone noticing. `config.docker.yaml` is
 stack's: it sets only where Ollama and Qdrant are on the stack's network, which tier 2 does not
 hash, so `rag-eval check` gives the same answer with it.
 
-No key belongs in a config file: one named `api_key`, or ending in `_api_key`, anywhere in
-`components`, is refused at load. `.env.example` lists the variables a shell sets: copy it
-to `.env` (gitignored), fill it in, and load it with `set -a; . ./.env; set +a`. rag_qa
-never reads either file.
+No credential belongs in a config file. Anywhere in `components`, a key named like one is
+refused at load, without its value in the message:
+
+- `api_key`, `apikey`, `token`, `password`, `secret`, `authorization` or
+  `proxy_authorization`;
+- or a name ending in `_api_key`, `_apikey`, `_token`, `_password` or `_secret`;
+- in any case, with `-` read as `_`, so a `default_headers` entry such as `X-API-Key` or
+  `Authorization` counts.
+
+The rule reads names, never values, so it is a backstop and not a scanner: a secret under
+another name still loads. `.env.example` lists the variables a shell sets: copy it to `.env`
+(gitignored), fill it in, and load it with `set -a; . ./.env; set +a`. rag_qa never reads
+either file.
 
 ### Hosted fallback
 
@@ -553,7 +562,9 @@ by default, and while it is off nothing leaves this machine.
   and `include_reasoning: false` keep its reasoning short and out of the reply. An entry of
   your own must be on `langchain_openai.ChatOpenAI`, with a `base_url`, `max_retries: 0` and
   a `timeout`, which the config's load checks: the OpenAI SDK would otherwise retry twice on
-  its own, hiding a dead provider for minutes.
+  its own, hiding a dead provider for minutes. Its `base_url` must be `https`, or `http` to
+  this machine (`localhost`, `127.0.0.1`, `::1`), and hold no user or password: the provider
+  gets the key and every question's chunks.
 - **What it never does.** Tier 2 never uses it: `rag-eval generate` measures the model
   `pipeline.query.llm` names. And with a fallback set, Ollama is not asked at start-up
   whether it has the model, so a model that was never pulled shows at the first answer.

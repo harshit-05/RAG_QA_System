@@ -145,8 +145,10 @@ components:
     # its first token. Off: pipeline.query.fallback_llm below names nothing. When it
     # answers, the question and its retrieved chunks are sent to base_url, and the answer's
     # done event names this entry. It needs `uv sync --extra fallback`, and its API key in
-    # RAG_FALLBACK_API_KEY: never in this file, which refuses any key named *api_key.
-    # Tier 2 never uses it, and does not hash it.
+    # RAG_FALLBACK_API_KEY: never in this file, which refuses any key named like a credential
+    # (README, "Configuration"). base_url is https, or http to this machine, with no user or
+    # password in it: the provider gets the key and the chunks. Tier 2 never uses it, and
+    # does not hash it.
     # Groq's gpt-oss-120b is a reasoning model: reasoning_effort low keeps its reasoning
     # short, include_reasoning false (Groq's own parameter, hence extra_body) keeps it out
     # of the reply, and its reasoning tokens count against max_completion_tokens.

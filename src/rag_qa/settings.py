@@ -13,7 +13,7 @@ sends its traces (DEC-22, S3-7b); :class:`ServerSettings`, the ``RAG_API_*`` set
 only ``rag-serve`` reads (DEC-18); and :class:`KeysFileSettings`, the one of them
 ``rag-keys`` reads (DEC-23). ``config.yaml`` stays about the pipeline, and a secret
 never lives in it: a component key named like one is refused at load
-(:meth:`rag_qa.schema.Components.check_api_keys`).
+(:meth:`rag_qa.schema.Components.check_credentials`).
 """
 
 import ipaddress
@@ -251,21 +251,6 @@ class ServerSettings(BaseSettings):
                     "of `openssl rand -hex 32`)"
                 )
         return token
-
-
-def is_loopback(host: str) -> bool:
-    """Whether ``host``, a name or an address with no port, is this machine itself.
-
-    ``localhost`` and every loopback address (``127.0.0.0/8``, ``::1``). Any other name is
-    not, even one that resolves to loopback today: without a token, the server must never
-    listen on, or answer to, a name someone else's DNS controls (DEC-18).
-    """
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def describe_settings_error(error: ValidationError, prefix: str = ENV_API_PREFIX) -> str:

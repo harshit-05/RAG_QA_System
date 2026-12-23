@@ -22,7 +22,8 @@ from pydantic import ValidationError
 
 from rag_qa.api import server
 from rag_qa.components import OLLAMA_HINT
-from rag_qa.settings import ServerSettings, describe_settings_error, is_loopback
+from rag_qa.schema import is_loopback
+from rag_qa.settings import ServerSettings, describe_settings_error
 
 
 @pytest.fixture

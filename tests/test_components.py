@@ -225,12 +225,12 @@ def test_the_store_is_built_from_pipeline_vector_store(make_config: MakeConfig) 
 
 def test_an_api_key_in_the_store_entry_is_refused_at_load(make_config: MakeConfig) -> None:
     # The key comes from RAG_QDRANT_API_KEY only (§9). Until S3-6 the store's missing kwarg
-    # refused it at build; now any component key named like an API key is refused at load,
+    # refused it at build; now any component key named like a credential is refused at load,
     # naming where and the variables, never the value.
     path = make_config(
         lambda c: c["components"]["vector_stores"]["qdrant"].update(api_key="sk-sentinel")
     )
-    with pytest.raises(ConfigError, match="vector_stores.qdrant.api_key: an API key") as exc:
+    with pytest.raises(ConfigError, match="vector_stores.qdrant.api_key: a credential") as exc:
         load_config(path)
     assert "RAG_QDRANT_API_KEY" in str(exc.value)
     assert "sk-sentinel" not in str(exc.value)

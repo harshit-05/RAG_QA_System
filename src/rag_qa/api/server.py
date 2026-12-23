@@ -48,12 +48,8 @@ from rag_qa.components import build_store, preflight
 from rag_qa.config import ConfigError, load_config
 from rag_qa.observability import metrics, tracing
 from rag_qa.observability.logs import LogSettingsError, configure_logging
-from rag_qa.settings import (
-    ENV_CONFIG,
-    ServerSettings,
-    describe_settings_error,
-    is_loopback,
-)
+from rag_qa.schema import is_loopback
+from rag_qa.settings import ENV_CONFIG, ServerSettings, describe_settings_error
 from rag_qa.vectorstore import StoreUnavailableError
 
 EXIT_OK = 0

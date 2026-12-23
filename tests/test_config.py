@@ -475,7 +475,7 @@ def test_an_api_key_in_an_llm_entry_is_refused_at_load_without_its_value(
     )
     with pytest.raises(ConfigError) as exc:
         load_config(path)
-    assert "llms.groq_fallback.api_key: an API key in a config file" in str(exc.value)
+    assert "llms.groq_fallback.api_key: a credential in a config file" in str(exc.value)
     assert "gsk-sentinel" not in str(exc.value)
 
 

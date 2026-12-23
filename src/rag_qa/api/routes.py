@@ -96,7 +96,8 @@ from rag_qa.components import FALLBACK_SERVICE, raised_by_fallback
 from rag_qa.observability import logs, metrics, tracing
 from rag_qa.observability.genai import model_identity
 from rag_qa.resilience import OPEN, BreakerOpenError, CircuitBreaker
-from rag_qa.settings import ServerSettings, is_loopback
+from rag_qa.schema import is_loopback
+from rag_qa.settings import ServerSettings
 from rag_qa.vectorstore import StoreError
 
 logger = logging.getLogger(__name__)
