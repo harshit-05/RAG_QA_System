@@ -4,11 +4,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from conftest import REAL_CONFIG, REPO_ROOT, MakeConfig
 
-from rag_qa.config import ConfigError, check_imports, load_config
+from rag_qa.config import ConfigError, check_imports, load_config, merge_overlay
 from rag_qa.schema import RagConfig
-from rag_qa.settings import ENV_STATE_PATH, ENV_VECTOR_STORE_PATH, FallbackSettings
+from rag_qa.settings import (
+    ENV_CONFIG_OVERLAY,
+    ENV_STATE_PATH,
+    ENV_VECTOR_STORE_PATH,
+    FallbackSettings,
+)
+
+#: The compose stack's overlay, committed beside config.yaml (S3-9).
+DOCKER_OVERLAY = REPO_ROOT / "config.docker.yaml"
 
 
 def test_real_config_loads_and_every_reference_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -481,3 +490,177 @@ def test_the_fallback_s_key_is_read_from_the_environment_only(
     assert settings.api_key is not None
     assert settings.api_key.get_secret_value() == "gsk-sentinel"
     assert "gsk-sentinel" not in repr(settings) and "gsk-sentinel" not in str(settings)
+
+
+# --- an overlay merged over the config (S3-9, SRS §8.3, DEC-24) ------------------------------
+
+
+def write_overlay(path: Path, overlay: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(overlay, sort_keys=False))
+    return path
+
+
+def test_mappings_merge_at_every_depth_and_lists_and_scalars_replace() -> None:
+    base = {"a": {"b": {"c": 1, "d": [1, 2]}, "e": "kept"}, "f": [1]}
+    overlay = {"a": {"b": {"c": 2, "d": [3], "new": True}}, "f": None}
+    merged = merge_overlay(base, overlay)
+    assert merged == {"a": {"b": {"c": 2, "d": [3], "new": True}, "e": "kept"}, "f": None}
+    # neither input changed: the base's own dicts are copied where a merge goes through them
+    assert base == {"a": {"b": {"c": 1, "d": [1, 2]}, "e": "kept"}, "f": [1]}
+    assert overlay == {"a": {"b": {"c": 2, "d": [3], "new": True}}, "f": None}
+
+
+def test_a_mapping_set_over_a_scalar_replaces_it_and_the_reverse() -> None:
+    assert merge_overlay({"a": 1}, {"a": {"b": 2}}) == {"a": {"b": 2}}
+    assert merge_overlay({"a": {"b": 2}}, {"a": 1}) == {"a": 1}
+
+
+def test_an_overlay_named_in_the_environment_is_merged_before_validation(
+    make_config: MakeConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def a_list(c: dict[str, Any]) -> None:
+        c["components"]["splitters"]["english_recursive"]["separators"] = ["\n\n", "\n", " "]
+
+    path = make_config(a_list)
+    overlay = {
+        "components": {
+            "llms": {"mistral_ollama": {"base_url": "http://gpu-box:11434"}},
+            "splitters": {"english_recursive": {"separators": ["."]}},
+        },
+        "pipeline": {"query": {"reranker": None, "reranker_candidates": None}},
+    }
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, str(write_overlay(tmp_path / "o" / "ov.yaml", overlay)))
+    config = load_config(path)
+
+    llm = config.component("components.llms.mistral_ollama").spec()
+    assert llm["base_url"] == "http://gpu-box:11434"
+    assert (llm["model"], llm["num_ctx"]) == ("mistral", 4096)  # the base's keys stay
+    splitter = config.component("components.splitters.english_recursive").spec()
+    assert splitter["separators"] == ["."]  # replaced, never appended to
+    assert splitter["chunk_size"] == 1000
+    assert config.pipeline.query.reranker is None  # null replaces too
+    assert config.pipeline.query.reranker_candidates is None
+
+
+def test_nothing_is_merged_unless_the_environment_names_an_overlay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # config.docker.yaml sits beside config.yaml, and is never picked up by being there.
+    assert (
+        "base_url"
+        not in load_config(REAL_CONFIG).component("components.llms.mistral_ollama").spec()
+    )
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, "")  # empty counts as unset, as every RAG_* does
+    assert (
+        "base_url"
+        not in load_config(REAL_CONFIG).component("components.llms.mistral_ollama").spec()
+    )
+
+
+def test_the_overlay_s_paths_anchor_to_the_config_file_s_folder(
+    make_config: MakeConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ENV_STATE_PATH)
+    path = make_config()
+    overlay = write_overlay(tmp_path / "deploy" / "ov.yaml", {"paths": {"data": "docs2"}})
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, str(overlay))
+    paths = load_config(path).paths
+    assert paths.data == (path.parent / "docs2").resolve()  # not the overlay's own folder
+    assert paths.state == (path.parent / "var").resolve()
+
+
+def test_a_relative_overlay_path_is_the_working_directory_s(
+    make_config: MakeConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_config()
+    cwd = tmp_path / "elsewhere"
+    write_overlay(
+        cwd / "ov.yaml", {"components": {"vector_stores": {"qdrant": {"url": "http://q:6333"}}}}
+    )
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, "ov.yaml")
+    assert (
+        load_config(path).component("components.vector_stores.qdrant").spec()["url"]
+        == "http://q:6333"
+    )
+
+
+def test_the_overlay_meets_every_rule_the_config_does(
+    make_config: MakeConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A typo, code from a model's repository and an absolute path: each refused, as in the
+    # config file itself, and the message names both files.
+    path = make_config()
+    overlay = tmp_path / "ov.yaml"
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, str(overlay))
+    remote_code = {"embedders": {"minilm_cpu": {"model_kwargs": {"trust_remote_code": True}}}}
+    for merged, expected in [
+        ({"pipline": {}}, "unknown key 'pipline' (did you mean 'pipeline'?)"),
+        ({"components": remote_code}, "trust_remote_code is set"),
+        ({"paths": {"data": "/home/someone-else/corpus"}}, "'data' is an absolute path"),
+    ]:
+        write_overlay(overlay, merged)
+        with pytest.raises(ConfigError) as exc:
+            load_config(path)
+        message = str(exc.value)
+        print(message)
+        assert f"Invalid config: {path.resolve()}, with {overlay.resolve()} over it" in message
+        assert expected in message
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(None, "Config overlay not found", id="missing"),
+        pytest.param("", "is empty. Give it the keys to change", id="empty"),
+        pytest.param("# only a comment\n", "is empty", id="comments only"),
+        pytest.param("components: [unclosed\n", "is not valid YAML", id="invalid YAML"),
+        pytest.param("- a\n", "must be a mapping of the keys to change, got a list", id="a list"),
+    ],
+)
+def test_an_overlay_that_cannot_be_used_is_an_actionable_error(
+    make_config: MakeConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str | None,
+    expected: str,
+) -> None:
+    overlay = tmp_path / "ov.yaml"
+    if text is not None:
+        overlay.write_text(text)
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, str(overlay))
+    with pytest.raises(ConfigError) as exc:
+        load_config(make_config())
+    print(exc.value)
+    assert str(overlay) in str(exc.value)
+    assert expected in str(exc.value)
+    if text is None:
+        assert "RAG_CONFIG_OVERLAY" in str(exc.value)
+
+
+def test_the_docker_overlay_moves_the_models_and_the_store_onto_the_stack_s_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = load_config(REAL_CONFIG)
+    monkeypatch.setenv(ENV_CONFIG_OVERLAY, str(DOCKER_OVERLAY))
+    stacked = load_config(REAL_CONFIG)
+    for name in ("mistral_ollama", "phi3_ollama", "qwen2_ollama"):
+        ref = f"components.llms.{name}"
+        assert stacked.component(ref).spec() == {
+            **base.component(ref).spec(),
+            "base_url": "http://ollama:11434",
+        }
+    store = "components.vector_stores.qdrant"
+    assert stacked.component(store).spec() == {
+        **base.component(store).spec(),
+        "url": "http://qdrant:6333",
+    }
+    # Nothing else moved: the merged config, those four keys aside, is the base.
+    assert stacked.model_dump(exclude={"components": {"llms", "vector_stores"}}) == base.model_dump(
+        exclude={"components": {"llms", "vector_stores"}}
+    )
+    assert (
+        stacked.component("components.llms.groq_fallback").spec()
+        == base.component("components.llms.groq_fallback").spec()
+    )

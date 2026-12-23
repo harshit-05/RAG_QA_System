@@ -487,6 +487,7 @@ directory. Environment variables override them, and the store's settings:
 | Variable | Overrides |
 | --- | --- |
 | `RAG_CONFIG` | which config file to load |
+| `RAG_CONFIG_OVERLAY` | a YAML file merged over the config before it is checked ([below](#overlays)) |
 | `RAG_DATA_PATH` | the documents folder, default `corpus/` |
 | `RAG_STATE_PATH` | `paths.state`, default `var/`: the writer lock, never the index; every writer of one collection must share it |
 | `RAG_QDRANT_URL` | the Qdrant server, default `http://localhost:6333` |
@@ -496,6 +497,30 @@ directory. Environment variables override them, and the store's settings:
 
 `RAG_VECTOR_STORE_PATH`, v0.3's index folder, is refused while it is set
 ([Upgrading from v0.3](#upgrading-from-v03)).
+
+### Overlays
+
+An overlay adapts the config to where it runs without editing it. `RAG_CONFIG_OVERLAY` names
+a YAML file holding only the keys to change, and it is merged over the config before anything
+is checked:
+
+- mappings merge key by key, at any depth;
+- a list, a value or `null` replaces what it is set over;
+- every rule applies to the result, and a path in either file is relative to the config
+  file's folder.
+
+```yaml
+# point the model at a GPU host, leaving the rest of config.yaml as it is
+components:
+  llms:
+    mistral_ollama:
+      base_url: "http://gpu-box:11434"
+```
+
+Nothing is merged unless the variable names a file: an overlay that loaded by being there
+could change what tier 2 hashes without anyone noticing. `config.docker.yaml` is the compose
+stack's: it sets only where Ollama and Qdrant are on the stack's network, which tier 2 does not
+hash, so `rag-eval check` gives the same answer with it.
 
 No key belongs in a config file: one named `api_key`, or ending in `_api_key`, anywhere in
 `components`, is refused at load. `.env.example` lists the variables a shell sets: copy it

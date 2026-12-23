@@ -27,6 +27,8 @@ from rag_qa.schema import collection_problem
 
 #: Selects which config file to load.
 ENV_CONFIG = "RAG_CONFIG"
+#: Names a YAML file merged over the config before it is validated (SRS §8.3, DEC-24, S3-9).
+ENV_CONFIG_OVERLAY = "RAG_CONFIG_OVERLAY"
 #: Overrides ``paths.data`` (the document corpus).
 ENV_DATA_PATH = "RAG_DATA_PATH"
 #: Overrides ``paths.state``: the writer lock, which is not part of the index (DEC-19).
@@ -57,6 +59,7 @@ class EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="RAG_", env_ignore_empty=True, frozen=True)
 
     config: str | None = None
+    config_overlay: str | None = None
     data_path: str | None = None
     state_path: str | None = None
     vector_store_path: str | None = None  # read only to be refused

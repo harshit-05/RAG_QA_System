@@ -10,11 +10,19 @@ Paths in the config file are relative to *the config file's own directory*, neve
 the process working directory. That is what makes a fresh clone runnable from anywhere
 and closes ISS-02 / NFR-11 — the old config hardcoded absolute paths into another
 machine's home directory. See :class:`rag_qa.schema.Paths` for the full rule.
+
+**An overlay** (SRS §8.3, DEC-24, S3-9) adapts a config to where it runs without editing it:
+``RAG_CONFIG_OVERLAY`` names a YAML file that :func:`merge_overlay` merges over the config
+before it is validated, so every rule applies to the result. Paths in either file resolve
+against the config file's directory: one rule. Nothing is merged unless the variable names a
+file, because an overlay nobody named could change a hashed input without a word.
+``config.docker.yaml`` is the compose stack's.
 """
 
 import os
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import ValidationError
@@ -24,6 +32,7 @@ from rag_qa.registry import import_from_string
 from rag_qa.schema import PathContext, RagConfig
 from rag_qa.settings import (
     ENV_CONFIG,
+    ENV_CONFIG_OVERLAY,
     ENV_QDRANT_COLLECTION,
     ENV_QDRANT_PREFIX,
     ENV_VECTOR_STORE_PATH,
@@ -70,7 +79,9 @@ def load_config(config_path: str | os.PathLike[str] | None = None) -> RagConfig:
     """Load, validate and freeze the config. Raises :class:`ConfigError` on any problem.
 
     The environment is checked first: ``RAG_VECTOR_STORE_PATH`` set, or a ``RAG_QDRANT_*``
-    setting that cannot be used, is refused before the file is read.
+    setting that cannot be used, is refused before the file is read. With
+    ``RAG_CONFIG_OVERLAY`` set, that file is merged over the config before validation
+    (:func:`merge_overlay`), and an error names both files.
     """
     env = EnvSettings()
     if env.vector_store_path:
@@ -87,22 +98,30 @@ def load_config(config_path: str | os.PathLike[str] | None = None) -> RagConfig:
             f"Config file not found: {path}. "
             f"Pass a path, or set ${ENV_CONFIG}, or run from the repo root."
         )
+    raw = _read_mapping(
+        path,
+        "Config file",
+        empty="It needs 'components' and 'pipeline' sections (and optionally 'paths'); the "
+        "repo's config.yaml shows the shape.",
+        shape="a mapping with 'components' and 'pipeline' sections",
+    )
 
-    try:
-        with open(path) as f:
-            raw = yaml.safe_load(f)
-    except yaml.YAMLError as e:
-        raise ConfigError(f"Config file {path} is not valid YAML:\n{e}") from e
-
-    if raw is None:
-        raise ConfigError(
-            f"Config file {path} is empty. It needs 'components' and 'pipeline' "
-            f"sections (and optionally 'paths'); the repo's config.yaml shows the shape."
-        )
-    if not isinstance(raw, dict):
-        raise ConfigError(
-            f"Config file {path} must be a mapping with 'components' and 'pipeline' "
-            f"sections, got a {type(raw).__name__}."
+    overlay = None
+    if env.config_overlay:
+        overlay = Path(env.config_overlay).expanduser().resolve()
+        if not overlay.is_file():
+            raise ConfigError(
+                f"Config overlay not found: {overlay}. Fix ${ENV_CONFIG_OVERLAY}, which "
+                f"names it, or unset it."
+            )
+        raw = merge_overlay(
+            raw,
+            _read_mapping(
+                overlay,
+                "Config overlay",
+                empty=f"Give it the keys to change, or unset ${ENV_CONFIG_OVERLAY}.",
+                shape="a mapping of the keys to change",
+            ),
         )
 
     context = PathContext(
@@ -113,7 +132,34 @@ def load_config(config_path: str | os.PathLike[str] | None = None) -> RagConfig:
     except ValidationError as e:
         # `from None`: the rendered message says everything the Pydantic dump would,
         # and a chained dump is the "1 validation error for RagConfig" wall FR-8 bans.
-        raise ConfigError(_render(path, e)) from None
+        raise ConfigError(_render(path, e, overlay)) from None
+
+
+def merge_overlay(base: Any, overlay: Any) -> Any:
+    """``overlay`` merged over ``base``, neither changed: two mappings merge key by key, at
+    every depth, and anything else the overlay sets (a list, a scalar, ``null``) replaces
+    what it is set over. A key the base lacks is added, and validation then judges it as it
+    would in the base file."""
+    if isinstance(base, dict) and isinstance(overlay, dict):
+        merged = dict(base)
+        for key, value in overlay.items():
+            merged[key] = merge_overlay(base[key], value) if key in base else value
+        return merged
+    return overlay
+
+
+def _read_mapping(path: Path, what: str, *, empty: str, shape: str) -> dict[str, Any]:
+    """The YAML mapping in ``path``, or :class:`ConfigError` saying what is wrong with it."""
+    try:
+        with open(path) as f:
+            raw = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{what} {path} is not valid YAML:\n{e}") from e
+    if raw is None:
+        raise ConfigError(f"{what} {path} is empty. {empty}")
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{what} {path} must be {shape}, got a {type(raw).__name__}.")
+    return raw
 
 
 def check_imports(config: RagConfig, refs: Iterable[str]) -> None:
@@ -140,8 +186,8 @@ def check_imports(config: RagConfig, refs: Iterable[str]) -> None:
         raise ConfigError("Config targets that cannot be imported:\n" + "\n".join(problems))
 
 
-def _render(path: Path, error: ValidationError) -> str:
-    lines = [f"Invalid config: {path}"]
+def _render(path: Path, error: ValidationError, overlay: Path | None = None) -> str:
+    lines = [f"Invalid config: {path}" + ("" if overlay is None else f", with {overlay} over it")]
     for detail in error.errors():
         where = ".".join(str(part) for part in detail["loc"])
         for message in _message(detail).splitlines():
