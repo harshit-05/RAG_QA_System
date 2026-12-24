@@ -121,7 +121,7 @@ prototype to production via a spec-driven story loop.
   `rag-eval retrieval|generate`: each exits 2 without it. Since S3-9 every compose command
   needs `.env` with `RAG_UID`, `RAG_GID` and `RAG_QDRANT_API_KEY`, and a Qdrant container
   created from it requires that key, so load `.env` before host commands
-  (`set -a; . ./.env; set +a`). This host's container predates that, keyless until recreated.
+  (`set -a; . ./.env; set +a`). This host's container requires it too, since 2026-12-24.
   The full stack (app, Ollama, Caddy) is README's "Deployment"; a drill of it runs as a
   compose project of its own (`-p <name>`), never over the live volume. The alias is `rag_qa`;
   a scratch index is `RAG_QDRANT_COLLECTION=<name>`, and `RAG_VECTOR_STORE_PATH` is

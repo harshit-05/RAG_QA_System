@@ -2736,6 +2736,17 @@ _Fixed after S3-7b's merge (2026-10-26, `fix/s3-7b-abandoned-answers`):_
   at 30 s has not missed a 300 s objective. The first-token SLI reads both stages. Answers
   refused before their stream began stay out, as in `rag_answers_total`.
 
+_Fixed after S3-9's merge (2026-12-24, `fix/s3-8-ingest-failed-alert`; the pre-v1.0 review's
+F-02):_
+
+- **`RagIngestFailed` was silent for a job that a crash abandoned.** The next replica counts it as
+  it starts, before its first scrape. A recreated replica is a new series that begins at 1, and
+  one restarted at its own address after one earlier failure reads 1 before and after: `increase`
+  sees no rise in either.
+- **The fix:** the alert also fires for a failed count above 0 in a process under an hour old, by
+  `process_start_time_seconds`. A process counts from 0, so that failure is under an hour old
+  too, and the second arm adds no false ticket.
+
 **DEC-23 â€” The API beyond localhost: named, scoped keys, rate limits, a body-size limit,
 durable job records and a stateless query tier** (NFR-5; DEC-18's Phase 3 half).
 
@@ -2876,7 +2887,8 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
   abandoned job counts once in `rag_ingest_runs_total{status="failed"}`, by the replica whose
   write changed its row, and every replica judges the unfinished jobs as it starts (S3-8's
   second review), so `RagIngestFailed` fires after a crash mid-ingest too, though no client asks
-  for the job again. A lock probe takes a shared lock, so two replicas probing one dead job never
+  for the job again (since F-02's fix, DEC-22 above: its rule first missed a count made at
+  start-up). A lock probe takes a shared lock, so two replicas probing one dead job never
   take each other for its owner. The last 100 jobs are kept.
 - **The health probes:** `state.Probe`, a shared task behind `asyncio.shield`, cached for 5 s;
   an exception is not cached. Readiness reads the alias and the model's server through one
