@@ -460,3 +460,35 @@ and the maintainer points the alias back (STATUS.md, "Now"; caveat 43).
   so the IDENTICAL contexts stand.
 - An optional live check: `kill -9` of `rag-serve` mid-job, a restart, then
   `rag_ingest_runs_total{status="failed"}` scraped before any request reads 1.
+
+## After the merge: a job counted before the first scrape (F-02, 2026-12-24)
+
+The second review made every replica count the abandoned jobs as it starts, so that
+`RagIngestFailed` would fire. The count is right, but the rule read only
+`increase(rag_ingest_runs_total{status="failed"}[1h]) > 0`, and the pre-v1.0 review (2026-11-15,
+F-02) showed two cases with no increase to see:
+
+- **A recreated replica** (a reboot, `--force-recreate`, a new image) has a new address, so a new
+  series, whose first sample is already 1.
+- **One restarted at its own address,** after exactly one earlier failure: 1 before, 1 after.
+
+**The fix** (`fix/s3-8-ingest-failed-alert`, on Opus 5.6): the rule also fires while a process
+under an hour old, by `process_start_time_seconds`, has counted a failure. A process counts from 0,
+so that failure is under an hour old as well, and no old one can raise the ticket. The increase
+stays, for a failure in a process that has been up longer. The labels and the texts are unchanged.
+
+| # | Check | Result |
+| --- | --- | --- |
+| 1 | the new promtool scenarios on the merged rule | both fail as F-02 says: the ticket expected, none given |
+| 2 | `promtool check config`, `promtool test rules` on both files (the pinned image) | SUCCESS, 41 rules; SUCCESS, both files |
+| 3 | rule mutants: either arm removed, `>= 0`, any replica's age, no age test, 30 minutes or 2 hours for the age, 2 hours for the increase | 8 of 8 caught, after an unmutated control passed |
+| 4 | live: a process killed with SIGKILL mid-job, a new one that judges it before its metrics listener opens, and two Prometheus v3.15.1 scraping it | `failed` reads 1 from the first scrape; the new rule fires, the merged one gives no alert |
+| 5 | `pytest --cov=rag_qa`, `HF_HOME` empty and offline, in three shards at once | 1818 passed, 18 skipped, 5 xfailed; coverage 98.24%, combined; `HF_HOME` stayed empty |
+| 6 | ruff, the format check, mypy, `uv lock --check` | clean; the lock unchanged |
+| 7 | `rag-eval check` | exit 0 |
+
+- **Row 4 stands in for the second review's optional check.** It ran the real job store and the
+  metrics listener, not a whole `rag-serve`, and an ingest that only held its lock.
+- **Row 5:** `test_cli.py`'s five Ctrl-C tests failed in the shard and pass in the foreground. A
+  script's background job (`&`) starts with SIGINT ignored, and pytest inherits that; ignoring it
+  on purpose fails the same five. The count is with that file run again in the foreground.

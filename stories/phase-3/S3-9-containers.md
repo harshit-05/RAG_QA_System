@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Implemented and drilled 2026-12-23; PR #29. Both reviews are done, their findings fixed (below, "First review" and "Second review"). Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
+| **Status** | Done 2026-12-23 (PR #29, merged 2026-12-23 as `48e85cd`; CI green on `main` after the merge, run 51414705843, and the image scan run by hand, run 51417112336). Both reviews are done, their findings fixed (below, "First review" and "Second review"). Plan approved 2026-10-27 (below, "Plan"), on Opus 5.5 at max effort, as routed. The pre-v1.0 review (2026-11-15, below) read the uncommitted tree: no blocker, eight proposals for this story. The maintainer decided them on 2026-12-23 (below). The close-out record is below. |
 | **Closes** | SRS §11 (CI: container build and vulnerability scan, merges blocked on red; containerization; config management); SRS §8.3 (environment overlays); SRS §9 LLM05 (the image scanned); DEC-24; backlog: the Docker image's install, its stop signal and a forced stop; the audit-gate policy; TLS; the retrieval deadline that is not a hard bound (moved from S3-7); the model loader's progress bar in JSON logs (S3-7); the name-based no-secrets rule and the Qdrant URL in a job's error text (moved from S3-8) |
 | **Depends on** | S3-8 |
 | **Model** | Opus 5.5 at max effort (Docker and CI surface new to this repository, with known traps: the torch variant, PID 1's signals, SSE through a proxy) |
