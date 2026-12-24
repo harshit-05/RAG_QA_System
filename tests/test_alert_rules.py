@@ -28,7 +28,7 @@ PROMETHEUS = DEPLOY / "prometheus" / "prometheus.yml"
 ALERTMANAGER = DEPLOY / "alertmanager" / "alertmanager.yml"
 
 #: A metric's name, then its labels, in a PromQL expression or a promtool series.
-SELECTOR = re.compile(r"\b(rag_[a-z_]+|up)\b(\{[^}]*\})?")
+SELECTOR = re.compile(r"\b(rag_[a-z_]+|process_[a-z_]+|up)\b(\{[^}]*\})?")
 LE = re.compile(r'le="([^"]*)"')
 
 

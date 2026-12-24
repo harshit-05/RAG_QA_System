@@ -380,8 +380,21 @@ groups:
           description: Answers come from the hosted fallback and leave the host, the questions and their retrieved chunks with them, until Ollama answers again.
       # A failed API ingest job in the last hour. A rag-ingest run outside the server has no
       # metrics listener: its exit status is the operator's to watch.
+      #
+      # The increase alone misses a job that a crash abandoned. The next replica counts it as
+      # it starts, before its first scrape, so a new series begins at 1, and one that stood at
+      # 1 before the restart stays there: neither rises (the pre-v1.0 review's F-02). So a
+      # failure that a process under an hour old has counted is a ticket too: its count began
+      # at 0 with it, so that failure is under an hour old as well.
       - alert: RagIngestFailed
-        expr: sum by (job, instance) (increase(rag_ingest_runs_total{status="failed"}[1h])) > 0
+        expr: |
+          (sum by (job, instance) (increase(rag_ingest_runs_total{status="failed"}[1h])) > 0)
+          or
+          (
+            (sum by (job, instance) (rag_ingest_runs_total{status="failed"}) > 0)
+            and on (job, instance)
+            (time() - process_start_time_seconds < 3600)
+          )
         labels:
           severity: ticket
         annotations:

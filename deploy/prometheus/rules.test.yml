@@ -801,11 +801,20 @@ tests:
         values: '0x10 1x80'
       - series: 'rag_ingest_runs_total{job="rag",instance="app:9464",status="succeeded"}'
         values: '0+1x90'
+      - series: 'process_start_time_seconds{job="rag",instance="app:9464"}'
+        values: '0x91'
     alert_rule_test:
-      - eval_time: 5m # none failed yet
+      - eval_time: 5m # none failed yet, in a process 5 minutes old
         alertname: RagIngestFailed
         exp_alerts: []
-      - eval_time: 20m
+      - eval_time: 20m # both arms of the rule hold: one alert, not two
+        alertname: RagIngestFailed
+        exp_alerts:
+          - exp_labels: { job: rag, instance: "app:9464", severity: ticket }
+            exp_annotations:
+              summary: "app:9464: an ingest job failed in the last hour"
+              description: GET /v1/ingest/<job_id> has its exit code and its log; the live index changed only if the job published.
+      - eval_time: 65m # the process is over an hour old, the failure is not: the increase alone
         alertname: RagIngestFailed
         exp_alerts:
           - exp_labels: { job: rag, instance: "app:9464", severity: ticket }
@@ -813,6 +822,73 @@ tests:
               summary: "app:9464: an ingest job failed in the last hour"
               description: GET /v1/ingest/<job_id> has its exit code and its log; the live index changed only if the job published.
       - eval_time: 80m # the failure is more than an hour old
+        alertname: RagIngestFailed
+        exp_alerts: []
+
+  # A job that a crash abandoned is counted as the next replica starts, before its first
+  # scrape (S3-8's second review), so the series never shows the rise (the pre-v1.0 review's
+  # F-02). The app is down from minute 91 to 94; the new process starts at 94.5 (5670 s).
+  - name: a recreated replica that counts an abandoned job as it starts is a ticket for an hour
+    interval: 1m
+    input_series:
+      # The container the crash ended, and the one that replaced it: a new address, whose
+      # first sample is already 1.
+      - series: 'rag_ingest_runs_total{job="rag",instance="172.31.9.130:9464",status="failed"}'
+        values: '0x90 stale'
+      - series: 'process_start_time_seconds{job="rag",instance="172.31.9.130:9464"}'
+        values: '0x90 stale'
+      - series: 'rag_ingest_runs_total{job="rag",instance="172.31.9.131:9464",status="failed"}'
+        values: '_x95 1x100'
+      - series: 'process_start_time_seconds{job="rag",instance="172.31.9.131:9464"}'
+        values: '_x95 5670x100'
+      # Beside it, quiet: a replica up all along whose one failure is old, and another new
+      # one, which found nothing abandoned.
+      - series: 'rag_ingest_runs_total{job="rag",instance="172.31.9.132:9464",status="failed"}'
+        values: '0x10 1x184'
+      - series: 'process_start_time_seconds{job="rag",instance="172.31.9.132:9464"}'
+        values: '0x195'
+      - series: 'rag_ingest_runs_total{job="rag",instance="172.31.9.133:9464",status="failed"}'
+        values: '_x95 0x100'
+      - series: 'process_start_time_seconds{job="rag",instance="172.31.9.133:9464"}'
+        values: '_x95 5670x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: RagIngestFailed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: RagIngestFailed
+        exp_alerts: &abandoned
+          - exp_labels: { job: rag, instance: "172.31.9.131:9464", severity: ticket }
+            exp_annotations:
+              summary: "172.31.9.131:9464: an ingest job failed in the last hour"
+              description: GET /v1/ingest/<job_id> has its exit code and its log; the live index changed only if the job published.
+      - eval_time: 150m # the process is 55 minutes old
+        alertname: RagIngestFailed
+        exp_alerts: *abandoned
+      - eval_time: 160m # 65 minutes
+        alertname: RagIngestFailed
+        exp_alerts: []
+
+  - name: a replica restarted at its own address, after one earlier failure, is a ticket too
+    interval: 1m
+    input_series:
+      # 1 before the restart and 1 after it: Prometheus sees no reset, and no rise.
+      - series: 'rag_ingest_runs_total{job="rag",instance="app:9464",status="failed"}'
+        values: '0x10 1x79 _x4 1x100'
+      - series: 'process_start_time_seconds{job="rag",instance="app:9464"}'
+        values: '0x90 _x4 5670x100'
+    alert_rule_test:
+      - eval_time: 90m # the earlier failure is more than an hour old
+        alertname: RagIngestFailed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: RagIngestFailed
+        exp_alerts:
+          - exp_labels: { job: rag, instance: "app:9464", severity: ticket }
+            exp_annotations:
+              summary: "app:9464: an ingest job failed in the last hour"
+              description: GET /v1/ingest/<job_id> has its exit code and its log; the live index changed only if the job published.
+      - eval_time: 160m
         alertname: RagIngestFailed
         exp_alerts: []
 

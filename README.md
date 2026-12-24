@@ -977,7 +977,7 @@ day's 10%, or three days' 10%.
 | `RagSourcesLatencyFastBurn`, `…SlowBurn` | more than 5% of `sources` events take over 2 s (NFR-2a), a client that left after 2 s without them counted as slow; expect the ticket on a CPU host until S3-11's measures land |
 | `RagFirstTokenLatencyFastBurn`, `…SlowBurn` | more than 5% of first tokens take over 300 s (NFR-2b): this CPU's class, so a GPU host edits the bucket. A client that left after 300 s without one counts as slow, so a hung model whose users give up still pages; one that left sooner counts on neither side |
 | `RagBreakerOpen` | a dependency's breaker has not closed for 5 minutes and keeps opening again, its probes failing; one left half-open by an idle server after its dependency came back does not fire. For the model's, while the hosted fallback answers, a ticket that says answers leave the host |
-| `RagIngestFailed` | an API ingest job failed in the last hour |
+| `RagIngestFailed` | an API ingest job failed in the last hour, or a replica that started in the last hour found one that a crash had abandoned |
 | `RagTargetDown` | a replica has not answered its scrape for 5 minutes |
 | `RagTargetMissing` | Prometheus has found no replica to scrape for 5 minutes: every app container has exited |
 
