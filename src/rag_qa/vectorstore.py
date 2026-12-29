@@ -71,12 +71,26 @@ checked on Qdrant 1.19.2:
   409: on a retry, finding our uniquely named collection listed counts as done;
 - a delete that finds nothing returns ``False``, and counts as done;
 - a 404 for a generation is never repeated: it is :class:`GenerationGoneError`;
-- a snapshot is never retried (S3-10): a repeat would leave a second one on the server.
+- a snapshot is never retried (S3-10): a repeat would leave a second one on the server, and
+  an upload repeated under a name the first one took would replace its data in place.
+
+**Snapshots** (DEC-25, S3-10), for :mod:`rag_qa.backup`. :func:`snapshot` downloads a
+generation, which is never written again once published, so its snapshot is consistent.
+:func:`restore` uploads one as a new generation and switches the alias to it. Three traps of
+the server's (checked on 1.19.2) shape them: an upload to a name that exists, an alias's
+included, replaces that collection's data in place; a snapshot file outlives its collection
+and cannot be listed once it has gone, so :func:`recover` deletes a generation's snapshots
+first; and an upload leaves a full copy among the new collection's snapshots. They ask through
+a client of their own, with :data:`SNAPSHOT_TIMEOUT_S`, and outside the breaker, which guards
+the requests answers depend on.
 """
 
+import hashlib
 import itertools
 import json
+import logging
 import math
+import os
 import re
 import secrets
 import socket
@@ -88,10 +102,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any, Final
 
 import httpcore
-from httpx import Client, Request, Response
+from httpx import Client, HTTPError, Request, Response
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -110,6 +125,8 @@ from rag_qa.resilience import BreakerOpenError, CircuitBreaker, DeadlineError
 from rag_qa.schema import SEARCH_TYPES, collection_problem
 from rag_qa.settings import StoreSettings
 from rag_qa.sparse import Bm25Encoder, SparseVector
+
+logger = logging.getLogger(__name__)
 
 #: What to try when Qdrant cannot be reached, shown under the error.
 QDRANT_HINT: Final = "Is Qdrant running? docker compose up -d qdrant"
@@ -151,6 +168,9 @@ CUT_MARGIN: Final = 10
 #: answers in milliseconds then still succeeds late in a slow retrieval, as under caveat 26's
 #: CPU contention, and a deadline bounds a retrieval at ``deadline_s`` plus this (S3-9).
 REQUEST_FLOOR_S: Final = 1
+#: How long, in seconds, one snapshot request may go without an answer (S3-10): the server
+#: writes or reads the whole generation before it answers, where ``timeout_s`` is a search's.
+SNAPSHOT_TIMEOUT_S: Final = 600.0
 #: When the request being sent must end, by ``time.monotonic()``; ``None`` outside a deadline.
 #: Set by :func:`within_deadline` and read by :class:`_BoundedBackend`, in the same thread.
 _REQUEST_ENDS: ContextVar[float | None] = ContextVar("request_ends", default=None)
@@ -416,7 +436,9 @@ class QdrantStore:
 
 
 @contextmanager
-def _translated(store: QdrantStore, generation: str | None = None) -> Iterator[None]:
+def _translated(
+    store: QdrantStore, generation: str | None = None, *, retried: bool = True
+) -> Iterator[None]:
     """Turn the client's errors into this module's, worded for the person running the command.
 
     A 404 becomes :class:`GenerationGoneError` when ``generation`` names what was asked for.
@@ -442,9 +464,9 @@ def _translated(store: QdrantStore, generation: str | None = None) -> Iterator[N
             # Up but slow, or a request lost on the way: "Is Qdrant running?" would point
             # the wrong way (S3-3's backlog line).
             raise StoreUnavailableError(
-                f"Qdrant at {store.url} did not answer in time ({type(e.source).__name__}), "
-                f"after its retries. It may be busy or still starting: docker compose ps "
-                f"qdrant shows whether it runs"
+                f"Qdrant at {store.url} did not answer in time ({type(e.source).__name__})"
+                f"{', after its retries' if retried else ''}. It may be busy or still "
+                f"starting: docker compose ps qdrant shows whether it runs"
             ) from e
         raise StoreUnavailableError(
             f"cannot use Qdrant at {store.url} ({type(e.source).__name__}: {e.source}). "
@@ -833,12 +855,18 @@ def write_generation(
             f"{expected}; nothing was published"
         )
     _call(store, partial(client.update_collection, name, metadata={COMPLETE_KEY: True}))
-    try:
-        _switch(store, name)
-    except StoreError:
-        if not _switched_to(store, name):
-            raise
+    _publish(store, name)
     return Published(generation=name)
+
+
+def _publish(store: QdrantStore, generation: str) -> None:
+    """Switch the alias to ``generation``. A request that fails is read back: when the alias
+    names the generation, the server applied it, and only its answer was lost."""
+    try:
+        _switch(store, generation)
+    except StoreError:
+        if not _switched_to(store, generation):
+            raise
 
 
 def _create(store: QdrantStore, name: str, manifest: Manifest, *, hybrid: bool) -> None:
@@ -934,7 +962,9 @@ def recover(store: QdrantStore) -> list[str]:
       an alias with its target, so a lost live collection leaves no alias, and the
       previous generation, by then the last usable copy, must survive it.
 
-    Call it under the writer lock: at the start of a run, and after a switch to prune.
+    A generation's snapshots go before it: once it has gone, the server can neither list nor
+    delete them (DEC-25). Call it under the writer lock: at the start of a run, and after a
+    switch to prune.
     """
     generations = _generations(store)
     target = store.alias_target()
@@ -952,10 +982,190 @@ def recover(store: QdrantStore) -> list[str]:
     deleted = []
     for name in generations:
         if name not in keep:
+            try:
+                _delete_snapshots(store, name)
+            except StoreUnavailableError:
+                raise
+            except StoreError as e:
+                # A file left on the server is no reason to keep the generation, or to stop.
+                logger.warning("Could not delete the snapshots of %s: %s", name, e)
             # One already gone answers False, and counts as deleted: so does a repeat.
             _call(store, partial(store.client.delete_collection, name))
             deleted.append(name)
     return deleted
+
+
+# ---- snapshots (DEC-25, S3-10) --------------------------------------------------------------
+
+
+def server_version(store: QdrantStore) -> str:
+    """The server's version, such as ``1.19.2``."""
+    return str(_call(store, store.client.info).version)
+
+
+def version_problem(taken: str, server: str) -> str | None:
+    """Why a snapshot taken on Qdrant ``taken`` does not suit one at ``server``, or ``None``.
+
+    Qdrant supports the same minor version, at the same patch or a later one, and the next
+    minor (its documentation, "Snapshots", read 2026-12-29).
+    """
+    was, now = (tuple(map(int, re.findall(r"\d+", v)[:3])) for v in (taken, server))
+    known = len(was) == len(now) == 3 and was[0] == now[0]
+    if known and ((was[1] == now[1] and was[2] <= now[2]) or was[1] + 1 == now[1]):
+        return None
+    return (
+        f"it was taken on Qdrant {taken}, and this server is {server}. Qdrant restores a "
+        f"snapshot on the same minor version, at the same patch or a later one, or on the next "
+        f"minor version"
+    )
+
+
+@contextmanager
+def _snapshot_client(store: QdrantStore) -> Iterator[QdrantClient]:
+    """A client for one snapshot or upload, with :data:`SNAPSHOT_TIMEOUT_S`."""
+    client = connect(store.url, StoreSettings().api_key, SNAPSHOT_TIMEOUT_S)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def _snapshot_names(store: QdrantStore, generation: str) -> set[str]:
+    """The snapshots the server holds of ``generation``; none when it has gone."""
+    try:
+        found = _call(
+            store, partial(store.client.list_snapshots, generation), generation=generation
+        )
+    except GenerationGoneError:
+        return set()
+    return {snapshot.name for snapshot in found}
+
+
+def _delete_snapshots(
+    store: QdrantStore, generation: str, *, keep: Iterable[str] = frozenset()
+) -> None:
+    """Delete the server's snapshots of ``generation``, all but ``keep``. One that has gone
+    already counts as deleted, as a repeat after a lost answer finds."""
+    for name in sorted(_snapshot_names(store, generation).difference(keep)):
+        try:
+            _call(
+                store,
+                partial(store.client.delete_snapshot, generation, name, wait=True),
+                generation=generation,
+            )
+        except GenerationGoneError:
+            continue
+
+
+def snapshot(store: QdrantStore, generation: str, dest: Path) -> str:
+    """Write a snapshot of ``generation`` to ``dest``, a new file only its owner reads, and
+    return its sha256, which is the server's own for it.
+
+    Call it under the writer lock, so that no recovery deletes the generation meanwhile. The
+    server's copy is deleted however this ends; should that fail, a warning says so, and
+    :func:`recover` deletes it with its generation. A snapshot someone else took stays.
+    Raises the store's errors, and ``OSError`` for ``dest``, which is then left incomplete.
+    """
+    theirs = _snapshot_names(store, generation)
+    with _snapshot_client(store) as client:
+        try:
+            with _translated(store, generation, retried=False):
+                made = client.create_snapshot(generation, wait=True)
+            if made is None or made.checksum is None:
+                raise StoreError(f"Qdrant at {store.url} gave no checksum for its snapshot")
+            with _translated(store, generation, retried=False):
+                sha256 = _download(client, generation, made.name, dest)
+        finally:
+            try:
+                _delete_snapshots(store, generation, keep=theirs)
+            except StoreError as e:
+                logger.warning("Could not delete the server's copy of the snapshot: %s", e)
+    if sha256 != made.checksum:
+        raise StoreError(
+            f"the snapshot of {generation} arrived damaged: its sha256 is {sha256}, not the "
+            f"server's {made.checksum}"
+        )
+    return sha256
+
+
+def _download(client: QdrantClient, generation: str, name: str, dest: Path) -> str:
+    """Stream the snapshot ``name`` to ``dest``, fsynced; return its sha256.
+
+    Through the REST client's own httpx client, which carries the key: qdrant-client 1.19.1's
+    ``get_snapshot`` reads the answer as JSON, and fails on it (checked).
+    """
+    digest = hashlib.sha256()
+    api = client.http.client
+    url = f"{api.host.rstrip('/')}/collections/{generation}/snapshots/{name}"
+    descriptor = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as out:
+        try:
+            with api._client.stream("GET", url) as answer:
+                if answer.status_code != 200:
+                    answer.read()
+                    raise UnexpectedResponse.for_response(answer)
+                for piece in answer.iter_bytes(1 << 20):
+                    digest.update(piece)
+                    out.write(piece)
+        except HTTPError as e:
+            raise ResponseHandlingException(e) from e
+        out.flush()
+        os.fsync(out.fileno())
+    return digest.hexdigest()
+
+
+def restore(store: QdrantStore, path: Path, manifest: Manifest, *, sha256: str) -> Published:
+    """Upload the snapshot at ``path`` as a new generation, and publish it with one alias switch.
+
+    ``manifest`` is the snapshotted generation's, and ``sha256`` the file's, which the server
+    checks as well. The caller has refused what must be refused: a file whose sha256 differs, a
+    config that cannot use the manifest, a server the snapshot does not suit
+    (:func:`version_problem`) and an alias that is not ours (:func:`in_the_way`). It holds the
+    writer lock, and has run :func:`recover`, so that the live generation is the newest and
+    becomes the previous one.
+
+    Nothing is published until the switch. An exception before it leaves a generation whose
+    manifest names another, so it is not complete, and :func:`recover` deletes it.
+    """
+    newest = max(_generations(store), default=None)
+    name = f"{store.collection}{SEPARATOR}{_next_stamp(store, newest)}-{secrets.token_hex(4)}"
+    aliases = _call(store, store.client.get_aliases).aliases
+    if name in _collections(store) or name in {alias.alias_name for alias in aliases}:
+        # An upload would replace that collection's data in place, through an alias too.
+        raise StoreError(f"{name} exists already at {store.url}; nothing was uploaded")
+    with (
+        _snapshot_client(store) as client,
+        open(path, "rb") as file,
+        _translated(store, retried=False),
+    ):
+        client.http.snapshots_api.recover_from_uploaded_snapshot(
+            collection_name=name,
+            wait=True,
+            priority=models.SnapshotPriority.SNAPSHOT,
+            checksum=sha256,
+            snapshot=file,
+        )
+    _delete_snapshots(store, name)  # the copy the upload left
+    metadata = _metadata(store, name)
+    if isinstance(metadata, _Gone):
+        raise StoreError(f"the restored generation {name} disappeared")
+    held = metadata.get(MANIFEST_KEY)
+    if held is not None and held != manifest_payload(manifest):
+        raise StoreError(
+            f"the snapshot {path.name} holds another generation than its manifest describes"
+        )
+    expected = sum(record.chunks for record in manifest.documents.values())
+    count = _call(store, partial(store.client.count, name, exact=True)).count
+    if count != expected:
+        raise StoreError(
+            f"the restored generation {name} holds {count} chunks, but its manifest lists "
+            f"{expected}"
+        )
+    renamed = manifest_payload(manifest.model_copy(update={"generation": name}))
+    written = {MANIFEST_KEY: renamed, COMPLETE_KEY: True}
+    _call(store, partial(store.client.update_collection, name, metadata=written))
+    _publish(store, name)
+    return Published(generation=name)
 
 
 # ---- reading -------------------------------------------------------------------------------

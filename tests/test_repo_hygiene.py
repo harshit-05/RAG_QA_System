@@ -21,11 +21,13 @@ from conftest import REPO_ROOT
 #: index: a source *package* of that name must not count as an artifact. An index
 #: elsewhere is still caught by its ``.faiss`` / ``.pkl`` extension. ``var/``, also at the
 #: root, is ``paths.state`` since S3-2: the writer lock, and from S3-8 the job records
-#: and the hashed keys file, none of which belongs in the repository.
+#: and the hashed keys file, none of which belongs in the repository. ``backups/`` is
+#: ``paths.backups`` since S3-10: snapshots of the index, with the corpus's text.
 ARTIFACT = re.compile(
     r"(^|/)__pycache__/"
     r"|^vectorstore/"
     r"|^var/"
+    r"|^backups/"
     r"|\.(pyc|faiss|pkl|parquet|webm|mp4|mkv|save)$"
 )
 
@@ -60,6 +62,8 @@ def test_no_build_artifacts_index_or_media_are_tracked() -> None:
         ("indexes/elsewhere/index.faiss", True),  # an index anywhere is still caught, by extension
         ("corpus/2412.14140v2.pdf", False),  # corpus PDFs are tracked on purpose
         ("var/ingest.lock", True),  # paths.state (S3-2)
+        ("backups/rag_qa/20261229T120000000000Z-x.snapshot", True),  # paths.backups (S3-10)
+        ("src/rag_qa/backup.py", False),
         ("src/rag_qa/var/state.py", False),  # a package of that name is not the folder
         ("tests/test_registry.py", False),
     ],

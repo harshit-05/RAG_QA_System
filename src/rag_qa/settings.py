@@ -33,6 +33,8 @@ ENV_CONFIG_OVERLAY = "RAG_CONFIG_OVERLAY"
 ENV_DATA_PATH = "RAG_DATA_PATH"
 #: Overrides ``paths.state``: the writer lock, which is not part of the index (DEC-19).
 ENV_STATE_PATH = "RAG_STATE_PATH"
+#: Overrides ``paths.backups``: where ``rag-backup`` keeps its snapshots (DEC-25, S3-10).
+ENV_BACKUP_PATH = "RAG_BACKUP_PATH"
 #: v0.3's index folder. Refused while set, never ignored (DEC-19): a scratch ingest that set
 #: it to stay off the real index (caveat 9) would otherwise write the real index.
 ENV_VECTOR_STORE_PATH = "RAG_VECTOR_STORE_PATH"
@@ -41,6 +43,7 @@ ENV_VECTOR_STORE_PATH = "RAG_VECTOR_STORE_PATH"
 PATH_ENV_VARS = {
     "data": ENV_DATA_PATH,
     "state": ENV_STATE_PATH,
+    "backups": ENV_BACKUP_PATH,
 }
 
 #: The prefix of the vector store's settings: ``RAG_QDRANT_URL``, ``RAG_QDRANT_COLLECTION``,
@@ -62,11 +65,12 @@ class EnvSettings(BaseSettings):
     config_overlay: str | None = None
     data_path: str | None = None
     state_path: str | None = None
+    backup_path: str | None = None
     vector_store_path: str | None = None  # read only to be refused
 
     def path_overrides(self) -> dict[str, str | None]:
         """Each ``paths`` key mapped to its override, ``None`` when unset."""
-        return {"data": self.data_path, "state": self.state_path}
+        return {"data": self.data_path, "state": self.state_path, "backups": self.backup_path}
 
 
 def _header_safe(secret: SecretStr | None) -> SecretStr | None:

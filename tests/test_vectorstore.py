@@ -9,7 +9,9 @@ The retries, the breaker and the deadline (S3-6) run the real client over a fake
 """
 
 import asyncio
+import hashlib
 import json
+import logging
 import socket
 import threading
 import time
@@ -17,6 +19,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1067,6 +1070,8 @@ class FakeQdrant:
         self.collections: set[str] = set()
         self.aliases: dict[str, str] = {}
         self.script: dict[str, list[Any]] = {}
+        self.snapshots: dict[str, dict[str, bytes]] = {}  # generation → name → its bytes
+        self.damaged = False  # whether a download arrives short of its last byte
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -1105,11 +1110,40 @@ class FakeQdrant:
             found = name in self.collections
             self.collections.discard(name)
             return ok(found)
+        if "/snapshots" in path:
+            return self.snapshot(request, name, ok)
         if method == "POST" and path.endswith("/points/query"):
             if name not in self.collections:
                 return httpx.Response(404, json={"status": {"error": "Not found"}, "time": 0})
             return ok({"points": []})
         return httpx.Response(500, json={"status": {"error": f"no fake for {method} {path}"}})
+
+    def snapshot(
+        self, request: httpx.Request, name: str, ok: Callable[[Any], httpx.Response]
+    ) -> httpx.Response:
+        """The snapshot endpoints of the collection ``name``: 404 once it has gone."""
+        if name not in self.collections:
+            return httpx.Response(404, json={"status": {"error": "Not found"}, "time": 0})
+        held = self.snapshots.setdefault(name, {})
+        wanted = request.url.path.partition("/snapshots")[2].removeprefix("/")
+
+        def described(snapshot: str) -> dict[str, Any]:
+            data = held[snapshot]
+            checksum = hashlib.sha256(data).hexdigest()
+            return {"name": snapshot, "size": len(data), "checksum": checksum}
+
+        if request.method == "GET" and not wanted:
+            return ok([described(snapshot) for snapshot in held])
+        if request.method == "POST" and not wanted:
+            made = f"{name}-{len(held)}.snapshot"
+            held[made] = f"the points of {name}".encode() * 1000
+            return ok(described(made))
+        if wanted not in held:
+            return httpx.Response(404, json={"status": {"error": "Not found"}, "time": 0})
+        if request.method == "GET":
+            return httpx.Response(200, content=held[wanted][: -1 if self.damaged else None])
+        del held[wanted]
+        return ok(True)
 
     def sent(self, key: str) -> int:
         return sum(f"{r.method} {r.url.path}" == key for r in self.requests)
@@ -1552,3 +1586,148 @@ def test_outside_a_deadline_the_network_backend_changes_nothing() -> None:
             assert QdrantStore(url=url, collection=COLLECTION, client=client).alias_target() is None
         finally:
             client.close()
+
+
+# ---- snapshots (S3-10, DEC-25): what the server itself does is in test_qdrant_server.py ------
+
+GENERATION = "rag_qa--gen-20261019T000000000000Z-0000000a"
+
+
+@pytest.fixture
+def snapshots(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeQdrant, QdrantStore]:
+    """A fake server holding one generation, reached by the store and by the client of its own
+    that each snapshot call connects."""
+    fake = FakeQdrant()
+    fake.collections = {GENERATION}
+    monkeypatch.setattr(vectorstore, "connect", lambda *args: fake_store(fake).client)
+    return fake, fake_store(fake)
+
+
+def test_a_snapshot_is_downloaded_for_its_owner_only_and_the_server_s_copy_goes(
+    snapshots: tuple[FakeQdrant, QdrantStore], tmp_path: Path
+) -> None:
+    fake, store = snapshots
+    fake.snapshots[GENERATION] = {"someone-else-s.snapshot": b"x"}
+    dest = tmp_path / "a.snapshot"
+    sha256 = vectorstore.snapshot(store, GENERATION, dest)
+    assert hashlib.sha256(dest.read_bytes()).hexdigest() == sha256
+    assert dest.stat().st_mode & 0o777 == 0o600  # it holds the corpus's text
+    assert list(fake.snapshots[GENERATION]) == ["someone-else-s.snapshot"]
+
+
+def test_a_damaged_download_is_an_error_and_leaves_nothing_on_the_server(
+    snapshots: tuple[FakeQdrant, QdrantStore], tmp_path: Path
+) -> None:
+    fake, store = snapshots
+    fake.damaged = True
+    with pytest.raises(StoreError, match="arrived damaged"):
+        vectorstore.snapshot(store, GENERATION, tmp_path / "a.snapshot")
+    assert fake.snapshots[GENERATION] == {}
+
+
+@pytest.mark.parametrize("step", ["create", "download"])
+@pytest.mark.parametrize("failure", [SLOW, 503])
+def test_a_snapshot_is_never_retried_and_its_copy_goes_even_when_it_fails(
+    snapshots: tuple[FakeQdrant, QdrantStore], tmp_path: Path, step: str, failure: Any
+) -> None:
+    # A repeat would leave a second file. A create whose answer was lost has made one all the
+    # same, whose name we never saw: it is found by listing.
+    fake, store = snapshots
+    key = f"POST /collections/{GENERATION}/snapshots"
+    if step == "download":
+        key = f"GET /collections/{GENERATION}/snapshots/{GENERATION}-0.snapshot"
+    fake.script[key] = [(failure,)]
+    with pytest.raises(StoreError) as exc:
+        vectorstore.snapshot(store, GENERATION, tmp_path / "a.snapshot")
+    assert "retries" not in str(exc.value)
+    assert fake.sent(key) == 1
+    assert fake.snapshots[GENERATION] == {}
+
+
+def test_a_copy_that_cannot_be_deleted_costs_a_warning_not_the_backup(
+    snapshots: tuple[FakeQdrant, QdrantStore],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake, store = snapshots
+    fake.script[f"DELETE /collections/{GENERATION}/snapshots/{GENERATION}-0.snapshot"] = [500] * 9
+    with caplog.at_level(logging.WARNING):
+        vectorstore.snapshot(store, GENERATION, tmp_path / "a.snapshot")
+    assert "Could not delete the server's copy" in caplog.text
+
+
+def test_a_snapshot_of_a_generation_that_has_gone_says_so(
+    snapshots: tuple[FakeQdrant, QdrantStore], tmp_path: Path
+) -> None:
+    fake, store = snapshots
+    fake.collections.clear()
+    with pytest.raises(GenerationGoneError, match=GENERATION):
+        vectorstore.snapshot(store, GENERATION, tmp_path / "a.snapshot")
+
+
+def test_recovery_deletes_a_generation_s_snapshots_before_the_generation(
+    snapshots: tuple[FakeQdrant, QdrantStore],
+) -> None:
+    # Once it has gone, the server can neither list nor delete them (caveat 34).
+    fake, store = snapshots
+    orphan = "rag_qa--gen-20261020T000000000000Z-0000000b"
+    fake.collections.add(orphan)
+    fake.aliases = {COLLECTION: GENERATION}
+    fake.snapshots = {orphan: {"left.snapshot": b"x"}, GENERATION: {"kept.snapshot": b"x"}}
+    assert recover(store) == [orphan]
+    assert fake.snapshots == {orphan: {}, GENERATION: {"kept.snapshot": b"x"}}
+
+
+def test_a_snapshot_recovery_cannot_delete_does_not_keep_the_generation(
+    snapshots: tuple[FakeQdrant, QdrantStore], caplog: pytest.LogCaptureFixture
+) -> None:
+    fake, store = snapshots
+    orphan = "rag_qa--gen-20261020T000000000000Z-0000000b"
+    fake.collections.add(orphan)
+    fake.aliases = {COLLECTION: GENERATION}
+    fake.script[f"GET /collections/{orphan}/snapshots"] = [400]
+    with caplog.at_level(logging.WARNING):
+        assert recover(store) == [orphan]
+    assert f"Could not delete the snapshots of {orphan}" in caplog.text
+
+
+@pytest.mark.parametrize("taken_by", ["a collection", "an alias"])
+def test_a_restore_to_a_taken_name_uploads_nothing(
+    snapshots: tuple[FakeQdrant, QdrantStore],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    taken_by: str,
+) -> None:
+    # An upload would replace that collection's data in place, through an alias too.
+    fake, store = snapshots
+    monkeypatch.setattr(vectorstore, "_next_stamp", lambda store, live: "20261021T000000000000Z")
+    monkeypatch.setattr(vectorstore.secrets, "token_hex", lambda n: "0000000c")
+    name = "rag_qa--gen-20261021T000000000000Z-0000000c"
+    if taken_by == "a collection":
+        fake.collections.add(name)
+    else:
+        fake.aliases = {name: GENERATION}
+    with pytest.raises(StoreError, match="exists already"):
+        vectorstore.restore(store, tmp_path / "a.snapshot", manifest(), sha256="0" * 64)
+    assert not any(r.url.path.endswith("/upload") for r in fake.requests)
+
+
+@pytest.mark.parametrize(
+    ("taken", "server", "suits"),
+    [
+        ("1.19.2", "1.19.2", True),
+        ("1.19.2", "1.19.3", True),
+        ("1.19.2", "1.20.0", True),
+        ("1.19.2", "1.19.1", False),  # an older patch
+        ("1.19.2", "1.18.9", False),
+        ("1.19.2", "1.21.0", False),  # two minors on
+        ("1.19.2", "2.20.0", False),
+        ("1.9.0", "1.10.0", True),  # compared as numbers, not text
+        ("unknown", "1.19.2", False),
+    ],
+)
+def test_which_server_a_snapshot_suits(taken: str, server: str, suits: bool) -> None:
+    problem = vectorstore.version_problem(taken, server)
+    assert (problem is None) is suits
+    if problem is not None:
+        assert taken in problem and server in problem
