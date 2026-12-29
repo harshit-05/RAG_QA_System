@@ -5,11 +5,17 @@
 
 ## Now
 
-**Next action: S3-10's commits and its PR,** by the maintainer, from `feat/s3-10-backup-restore`.
-Then S3-11, the tier-2 sweep, which first needs the maintainer's hand labels ("Human
-prerequisites").
+**Next action: S3-11, the tier-2 sweep,** on `feat/s3-11-tier2-sweep`. Its plan is approved
+(2026-12-30), and its rules are in the story ("The rules"). The transformers bump has a pull request
+of its own, before stage 2.
 
-**S3-10, backup and restore, is done** (2026-12-29, before its PR). Detail in the story.
+- **CI's Audit steps fail after 2027-01-20,** for pypdf and for transformers (caveat 37). S3-11 and
+  S3-11b fit before it with about three days to spare, by the story's calendar ("The date").
+- **Waiting on the maintainer:** the hand labels, by 8 January. Only the choice of judge needs them.
+
+**S3-10, backup and restore, is merged** (2026-12-29, 18:18 UTC, PR #31, merge commit `90e31e9`). CI
+was green on the PR's last head, `569be51` (run 52578745318), and is green on `main` after the merge
+(run 52584127557). Detail in the story.
 
 - **What it built:** `rag-backup create`, `list` and `restore`, and README's "Backup and restore", the
   runbook, with a cron line and a systemd timer. No backup is scheduled on this host yet.
@@ -1644,8 +1650,8 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
     - Uploads land in `snapshots/tmp/` first: remove it, and every upload fails with a 500.
     - **`rag-backup` handles the first two** (S3-10), so restore with it, not with curl.
 35. **Deleting the alias's target deletes the alias too** (design review 2). From S3-2, with
-    no alias, recovery keeps every complete generation, so the previous one survives a lost
-    live collection. `rag-query` names it, and README has the line that points the alias
+    no alias, recovery keeps every complete generation that holds the chunks its manifest lists
+    (S3-10's second review), so the previous one survives a lost live collection. `rag-query` names it, and README has the line that points the alias
     back.
 36. **The writer lock excludes only the writers that share `var/`** (S3-2's second review).
     The lock is a file and the index a Qdrant collection, so a second checkout on this host
@@ -1900,7 +1906,7 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`) |
 | [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Done 2026-12-23 (PR #29, merged 2026-12-23 as `48e85cd`) |
 | F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. It stayed silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Done 2026-12-24 (PR #30, merged 2026-12-24 as `6dc162a`; [S3-8's story](phase-3/S3-8-api-hardening.md), "After the merge") |
-| [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Done 2026-12-29, before its PR |
+| [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Done 2026-12-29 (PR #31, merged 2026-12-29 as `90e31e9`) |
 | [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
 | [S3-11b](phase-3/S3-11b-tier2-commit.md) | Commit the tier-2 re-run: v1.0's configuration and floors | DEC-26 (the re-run), §9 LLM01, NFR-2 (numbers) | S3-11 | Todo |
 | [S3-12](phase-3/S3-12-phase-3-exit.md) | Phase 3 exit: end to end on the stack, the SRS amended, docs, 1.0.0 | — (exit); the SRS amend session | S3-1 … S3-11b, the F-02 fix | Todo |
@@ -2229,7 +2235,7 @@ diffed this backlog against `main`'s: no line was dropped.
     to S3-9.
   - **What it opened:** one line, a body that is not JSON parsed before authentication; and
     caveat 42.
-- **S3-9 (2026-12-23, before its PR):**
+- **S3-9 (2026-12-23, PR #29):**
   - **What it closed:** SRS §11's container and CI-scanning rows and its config overlays (§8.3); §9
     LLM05 for the image; DEC-24; TLS; and the twelve backlog lines marked above.
   - **What it opened:** the held-back version bumps, and the pre-v1.0 review's findings outside it.
@@ -2239,7 +2245,7 @@ diffed this backlog against `main`'s: no line was dropped.
   merge, which rode with it, opened one line: one failed answer pages a quiet host.
 - **F-02's fix (2026-12-24):** `RagIngestFailed` fires for a job that a crash abandoned, though the
   replica counts it before its first scrape. It opens nothing.
-- **S3-10 (2026-12-29, before its PR):**
+- **S3-10 (2026-12-29, PR #31):**
   - **What it closed:** SRS §11's backup and DR row; DEC-25; and the pre-v1.0 review's F-09 (the
     server tests aimed at the live Qdrant) and F-13 (only the `connect` patch between a test and
     the live index).

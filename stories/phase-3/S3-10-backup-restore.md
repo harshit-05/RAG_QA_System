@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Done 2026-12-29, before its PR: every Verification command has run but `gh pr checks`, the live drill included (below, "Verification record"). Plan approved 2026-12-29 (below, "Plan"), on Opus 5.6. |
+| **Status** | Done (2026-12-29), and merged on 2026-12-29, 18:18 UTC: PR #31 on `feat/s3-10-backup-restore`, merge commit `90e31e9`. CI was green on the PR's last head, `569be51` (run 52578745318), and is green on `main` after the merge (run 52584127557). Every Verification command has run, the live drill included (below, "Verification record"). Plan approved 2026-12-29 (below, "Plan"), on Opus 5.6. |
 | **Closes** | SRS §11 (backup and DR: a scheduled snapshot of the store and its manifest, a documented restore runbook, stated RPO and RTO); DEC-25 |
 | **Depends on** | S3-9 |
 | **Model** | opus |

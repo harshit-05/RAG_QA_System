@@ -2177,14 +2177,15 @@ switch, and the manifest travels in the collection's metadata.**
     is neither the alias's target nor the newest older one. A crash before the switch leaves
     a newer orphan, which goes. Since S3-10's second review the older one kept is the newest
     that is complete and holds the chunks its manifest lists, when there is such a one.
-  - **With no alias, recovery deletes only incomplete generations** (design review 2).
-    Qdrant deletes an alias together with its target (checked), so losing the live
-    collection, by hand or in S3-10's drill, leaves no alias at all. "Keep the target and the
-    newest older one" would then delete every generation, the previous one included, which is
-    by then the last usable copy. FAISS's dangling link kept the target's name, so its
+  - **With no alias, recovery deletes only the generations that cannot be used** (design review
+    2): the incomplete ones and, since S3-10's second review, a complete one whose point count
+    is not the one its manifest lists. Qdrant deletes an alias together with its target
+    (checked), so losing the live collection, by hand or in S3-10's drill, leaves no alias at
+    all. "Keep the target and the newest older one" would then delete every generation, the
+    previous one included, which is by then the last usable copy. FAISS's dangling link kept the target's name, so its
     previous generation survived (`_live_name` in v0.3's `vectorstore.py`).
     - A generation is complete once its metadata says `complete: true` and its manifest
-      names the collection itself; with no alias, only the others go.
+      names the collection itself.
     - `rag-query`'s "no index" message then names the newest complete generation, and the
       README line that points the alias at it. The next publish prunes as usual.
   - **Something in the way**, a real collection named like the alias, or an alias pointing

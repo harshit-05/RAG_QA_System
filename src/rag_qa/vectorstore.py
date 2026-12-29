@@ -983,9 +983,10 @@ def recover(store: QdrantStore) -> list[str]:
       newest older one). Every other goes, newer ones included: a generation newer than the
       live one is a run that stopped before its switch, so it is incomplete by definition.
     - **The alias names anything else:** nothing here can be told live; touch nothing.
-    - **No alias:** delete only the incomplete generations (design review 2). Qdrant deletes
-      an alias with its target, so a lost live collection leaves no alias, and the
-      previous generation, by then the last usable copy, must survive it.
+    - **No alias:** delete only the generations that cannot be used (:func:`_usable`): the
+      incomplete ones, and a complete one whose point count is not its manifest's. Qdrant
+      deletes an alias with its target, so a lost live collection leaves no alias, and the
+      previous generation, by then the last usable copy, must survive it (design review 2).
 
     A generation's snapshots go before it: once it has gone, the server can neither list nor
     delete them (DEC-25). Call it under the writer lock: at the start of a run, and after a
