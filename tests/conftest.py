@@ -8,6 +8,11 @@ CLAUDE.md: never commit binaries — and the generators are small enough to read
 builds connects to: ingestion and the query side see the same data, as they would on one
 server. Tests that need the real server carry the ``qdrant_server`` marker and are skipped
 unless ``RAG_TEST_QDRANT_URL`` names one (CI's eval-retrieval job does).
+
+**No test can reach the live index** (S3-10, the pre-v1.0 review's F-13). A store built where
+the fixture's patch does not reach, in a child process say, finds a closed port
+(:func:`isolate_env`), and a ``RAG_TEST_QDRANT_URL`` that looks like a live server stops the
+run (:func:`live_server_problem`).
 """
 
 import asyncio
@@ -17,6 +22,8 @@ import logging
 import os
 import threading
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
@@ -48,7 +55,41 @@ COLLECTION = "rag_qa"
 #: autouse ``isolate_env`` fixture clears every ``RAG_*`` variable before a test runs.
 QDRANT_TEST_URL = os.environ.get("RAG_TEST_QDRANT_URL") or None
 
+#: Where every other test's store points, should one be built outside the ``qdrant`` fixture's
+#: patch: the discard port, which nothing listens on, so it fails and never writes (S3-10).
+CLOSED_URL = "http://127.0.0.1:9"
+
 MakeConfig = Callable[..., Path]
+
+
+def live_server_problem(url: str) -> str | None:
+    """Why the Qdrant at ``url`` looks like the live one, or ``None`` for a throwaway.
+
+    The live server requires a key, and holds the alias the real config names; a throwaway
+    does neither. The server tests upload and delete, so they never run beside a real index.
+    A server that does not answer is left to the tests, which fail saying so.
+    """
+    try:
+        with urllib.request.urlopen(f"{url.rstrip('/')}/aliases", timeout=5) as answer:
+            aliases = json.load(answer)["result"]["aliases"]
+    except urllib.error.HTTPError as e:
+        return "it requires a key" if e.code in (401, 403) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if any(alias["alias_name"] == COLLECTION for alias in aliases):
+        return f"it holds the alias {COLLECTION!r}"
+    return None
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Stop before any test when ``RAG_TEST_QDRANT_URL`` names what looks like a live server."""
+    problem = None if QDRANT_TEST_URL is None else live_server_problem(QDRANT_TEST_URL)
+    if problem is not None:
+        pytest.exit(
+            f"RAG_TEST_QDRANT_URL={QDRANT_TEST_URL} is not a throwaway Qdrant: {problem}. "
+            f'Start one as README, "Development", shows.',
+            returncode=pytest.ExitCode.USAGE_ERROR,
+        )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -196,7 +237,9 @@ def instant_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def isolate_env(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """A developer's exported RAG_* variables must not leak into any test: the paths, since
     S2-7 the server's RAG_API_* settings, a token included, and since S3-2 the store's
     RAG_QDRANT_* ones, a key included. Nor their OTEL_* ones (S3-7b): an endpoint left in
@@ -204,12 +247,18 @@ def isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     test's own folder, so no test takes the repository's writer lock. A command's log lines
     come out as console lines (S3-7), so a test reads them as a person would;
     ``tests/test_logs.py`` asks for the JSON ones, and for the choice made without the
-    variable."""
+    variable.
+
+    ``RAG_QDRANT_URL`` becomes :data:`CLOSED_URL` (S3-10), except for the ``qdrant_server``
+    tests: it overrides a store's own ``url``, which theirs need. No collection name goes with
+    it: that would override the ``collection`` a test gives its store."""
     for name in {ENV_CONFIG, ENV_DATA_PATH, *os.environ}:
         if name.startswith(("RAG_", "OTEL_")) or name == "FASTAPI_OTEL_AUTO_CONFIGURE":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(ENV_STATE_PATH, str(tmp_path / "var"))
     monkeypatch.setenv("RAG_LOG_FORMAT", "console")
+    if request.node.get_closest_marker("qdrant_server") is None:
+        monkeypatch.setenv("RAG_QDRANT_URL", CLOSED_URL)
 
 
 @pytest.fixture(autouse=True)

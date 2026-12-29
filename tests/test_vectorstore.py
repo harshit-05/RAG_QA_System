@@ -946,7 +946,10 @@ def refused_with(status: int, error: str = "boom") -> UnexpectedResponse:
     return UnexpectedResponse(status_code=status, reason_phrase="x", content=body, headers={})  # type: ignore[arg-type]
 
 
-def test_an_unreachable_server_is_unavailable_with_the_hint() -> None:
+def test_an_unreachable_server_is_unavailable_with_the_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RAG_QDRANT_URL")  # the suite's closed port, which would override the url
     refused = ResponseHandlingException(ConnectionRefusedError(111, "Connection refused"))
     store = QdrantStore(url="http://127.0.0.1:6333", collection="rag_qa", client=Refusing(refused))  # type: ignore[arg-type]
     with pytest.raises(StoreUnavailableError) as exc:
