@@ -5,8 +5,20 @@
 
 ## Now
 
-**Next action: S3-10, backup and restore,** on `feat/s3-10-backup-restore`. Its plan was approved on
-2026-12-29 (the story, "Plan"). The live drill waits for the maintainer's word.
+**Next action: S3-10's commits and its PR,** by the maintainer, from `feat/s3-10-backup-restore`.
+Then S3-11, the tier-2 sweep, which first needs the maintainer's hand labels ("Human
+prerequisites").
+
+**S3-10, backup and restore, is done** (2026-12-29, before its PR). Detail in the story.
+
+- **What it built:** `rag-backup create`, `list` and `restore`, and README's "Backup and restore", the
+  runbook, with a cron line and a systemd timer. No backup is scheduled on this host yet.
+- **The live drill passed:** the live index restored from its backup, lost, and restored again in
+  1.3 s. The contexts are IDENTICAL to S3-2's, and `rag-eval check` exits 0.
+- **The live generation has a new name,** `rag_qa--gen-20261229T090943252597Z-782721e8`. It
+  is a copy of `…7f20891e`, which is kept as the previous one until the next publish.
+- **Found by its plan:** a restore that recovered only at its end would have deleted the real
+  generation and kept the fake one, so it recovers first.
 
 **The F-02 fix is merged** (2026-12-24, 22:04 UTC, PR #30, merge commit `6dc162a`). CI is green on
 `main` after the merge, run 51675154374, and so is the weekly run of 2026-12-28, 52304993395. The
@@ -48,15 +60,15 @@ record is in S3-8's story ("After the merge").
 blocker. The maintainer decided its proposals for S3-9 on 2026-12-23 (the story). Its other findings
 are in the backlog.
 
-**The live alias was published over by a test config,** and points at the real generation again
-(`rag_qa--gen-20261019T153834837765Z-7f20891e`, 1,708 points; the maintainer, 2026-10-28).
+**The live alias was published over by a test config,** and was pointed back at the real
+generation (`rag_qa--gen-20261019T153834837765Z-7f20891e`, 1,708 points; the maintainer, 2026-10-28).
 
 - **What happened:** at 2026-10-26T19:45:33Z a run from this host published 7 fake points
   (`rag_qa--gen-20261026T194533071237Z-622b0e1b`), and its recovery deleted the oldest generation.
   Not the committed suite. Most likely, not proven, a hand-written probe in S3-8's second review
   (caveat 43).
-- **Left behind:** the fake generation, which the next `rag-ingest`'s recovery deletes. No older copy
-  of the real one is left.
+- **Nothing is left of it:** S3-10's drill deleted the fake generation (2026-12-29), and the real one
+  now has a copy and backups.
 
 **S3-8 is merged** (2026-10-27, PR #28, merge commit `4060839`, 09:15 UTC).
 
@@ -1624,6 +1636,7 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
     - Snapshot files outlive their collection, and cannot be listed or downloaded once it
       goes (404). Delete them before the collection.
     - Uploads land in `snapshots/tmp/` first: remove it, and every upload fails with a 500.
+    - **`rag-backup` handles the first two** (S3-10), so restore with it, not with curl.
 35. **Deleting the alias's target deletes the alias too** (design review 2). From S3-2, with
     no alias, recovery keeps every complete generation, so the previous one survives a lost
     live collection. `rag-query` names it, and README has the line that points the alias
@@ -1743,6 +1756,8 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
     - **Give every probe a store of its own:** `RAG_QDRANT_URL` naming a throwaway Qdrant, or
       `rag_qa.vectorstore.connect` patched to `QdrantClient(":memory:")`, as the suite's child
       processes do. Read `curl -s 127.0.0.1:6333/aliases` before and after.
+    - **Inside the suite,** since S3-10, every test's `RAG_QDRANT_URL` is a closed port, the server
+      tests' excepted. A probe outside it still has neither.
 
 ## GPU offload notes (nothing *requires* GPU; Colab/Kaggle available)
 
@@ -1879,7 +1894,7 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`) |
 | [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Done 2026-12-23 (PR #29, merged 2026-12-23 as `48e85cd`) |
 | F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. It stayed silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Done 2026-12-24 (PR #30, merged 2026-12-24 as `6dc162a`; [S3-8's story](phase-3/S3-8-api-hardening.md), "After the merge") |
-| [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | In progress (plan approved 2026-12-29) |
+| [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Done 2026-12-29, before its PR |
 | [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
 | [S3-11b](phase-3/S3-11b-tier2-commit.md) | Commit the tier-2 re-run: v1.0's configuration and floors | DEC-26 (the re-run), §9 LLM01, NFR-2 (numbers) | S3-11 | Todo |
 | [S3-12](phase-3/S3-12-phase-3-exit.md) | Phase 3 exit: end to end on the stack, the SRS amended, docs, 1.0.0 | — (exit); the SRS amend session | S3-1 … S3-11b, the F-02 fix | Todo |
@@ -2168,8 +2183,6 @@ diffed this backlog against `main`'s: no line was dropped.
   - **F-05, medium:** no story owns the backlog line on one failed answer paging a quiet host. The
     fast-burn rules need a minimum count before Alertmanager gets a real receiver.
   - **F-06, medium:** S3-12 is three stories in one.
-  - **F-09, low:** S3-10's Verification aims the server tests at port 6333, the live Qdrant.
-  - **F-13, low:** in the suite, only the `connect` patch stands between a store and the live index.
 
 ### Closed in Phase 3
 
@@ -2220,6 +2233,11 @@ diffed this backlog against `main`'s: no line was dropped.
   merge, which rode with it, opened one line: one failed answer pages a quiet host.
 - **F-02's fix (2026-12-24):** `RagIngestFailed` fires for a job that a crash abandoned, though the
   replica counts it before its first scrape. It opens nothing.
+- **S3-10 (2026-12-29, before its PR):**
+  - **What it closed:** SRS §11's backup and DR row; DEC-25; and the pre-v1.0 review's F-09 (the
+    server tests aimed at the live Qdrant) and F-13 (only the `connect` patch between a test and
+    the live index).
+  - **What it deferred:** `create --every` and the compose `backup` profile. It opens nothing.
 
 ### Closed in Phase 2
 

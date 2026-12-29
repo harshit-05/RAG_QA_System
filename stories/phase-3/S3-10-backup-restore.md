@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | In progress. Plan approved 2026-12-29 (below, "Plan"), on Opus 5.6. |
+| **Status** | Done 2026-12-29, before its PR: every Verification command has run but `gh pr checks`, the live drill included (below, "Verification record"). Plan approved 2026-12-29 (below, "Plan"), on Opus 5.6. |
 | **Closes** | SRS §11 (backup and DR: a scheduled snapshot of the store and its manifest, a documented restore runbook, stated RPO and RTO); DEC-25 |
 | **Depends on** | S3-9 |
 | **Model** | opus |
@@ -219,10 +219,57 @@ After the maintainer agrees:
 The original is never deleted. The fallbacks, in order: point the alias at it, restore the
 backup, re-ingest.
 
+## Verification record (2026-12-29)
+
+| Check | Result |
+| --- | --- |
+| `rag-eval check` | exit 0 |
+| the suite, hermetic, with coverage, on the finished tree and a plain `uv sync` | 1900 passed, 28 skipped, 5 xfailed; 98%. With the `eval` extra, 1913 passed and 21 skipped: the server tests alone |
+| the `qdrant_server` tests, on a throwaway on 16333 | 21 passed; no snapshot file left on the server |
+| 22 mutants of `backup.py` and the store's snapshot code | all killed |
+| `ruff check`, `ruff format --check`, `mypy` | clean |
+| the live index's contexts, before | IDENTICAL to S3-2's |
+| the drill rehearsed on a throwaway that requires a key, with a complete 7-point generation newer than the live one | the fake deleted, the original kept throughout, `rag-query` exit 2 naming the original, contexts IDENTICAL, no snapshot file left |
+| a restore of the real corpus (1,708 chunks, 10.2 MB), start-up included | 1.3 s |
+| the live index backed up, the backup copied out and restored into the throwaway | contexts IDENTICAL; the live alias and generations unchanged |
+| the README's `docker compose run` line, from a rebuilt image | `create` and `restore --dry-run` exit 0 |
+| the README's cron line with the lock held at first; the systemd units | the retry succeeded; `systemd-analyze verify` clean |
+| Caddy's data copied out of one container and into another | the same CA root |
+| the live drill, agreed by the maintainer (09:09 UTC) | passed, below |
+
+**The live drill,** on the backup of 02:13:04Z (sha256 `2fd68559…fc515`):
+
+| Step | Result |
+| --- | --- |
+| restore, with nothing deleted by hand | exit 0; its recovery deleted the fake generation, and the original became the previous one; contexts IDENTICAL to S3-2's |
+| the restored generation deleted, once the original was seen complete with 1,708 points | the alias went with it; `rag-query` exit 2, naming the original |
+| the same backup restored again, timed | exit 0 in 1.3 s, start-up included |
+| after it | contexts IDENTICAL to S3-2's and to those before the drill; tier 1's floors met; the original kept; no snapshot file on the server |
+
+The live index is now `rag_qa--gen-20261229T090943252597Z-782721e8`, a copy of the
+original (`…7f20891e`), which is kept as the previous one.
+
 ## Discovered
 
-(Filled during implementation.)
+- **`qdrant-client` 1.19.1 cannot download a snapshot:** `get_snapshot` parses the file as JSON
+  and raises. The store streams it through the REST client's own httpx client, key included.
+- **An empty folder stays** under the server's `snapshots/` for each generation snapshotted or
+  restored. The files are gone, and nothing in the API removes the folder.
+- **Three refused snapshot listings in a row open the store's breaker,** so a recovery then stops
+  as "Qdrant unavailable" (exit 2), as for any other request. A single refusal costs a warning.
+- **`docker compose run --no-deps` still creates the stack's missing volumes,** empty. A host that
+  runs the stack has them already.
 
 ## Deviation from plan
 
-(Filled at close-out.)
+- **The loop and the compose `backup` profile are deferred** (the maintainer's decision 1). README has a
+  cron line, a systemd timer and a `docker compose run` line instead.
+- **The compatibility rule is `components.index_mismatch`,** not a call into `chain`: ARCHITECTURE
+  §3.2 says `backup` never imports it. The writer lock is `writer_lock.py`, for the same reason.
+- **The seam's signatures:** `snapshot` returns the file's sha256, and `restore` takes it and the
+  manifest, so `backup.py` alone knows the sidecar.
+- **`restore` refuses more than the story first asked:** a server the snapshot does not suit, and an
+  alias that is not ours.
+- **The suite refuses a `RAG_TEST_QDRANT_URL`** whose server requires a key or holds the `rag_qa`
+  alias, beyond F-13's closed port.
+- **Model:** Opus 5.6.
