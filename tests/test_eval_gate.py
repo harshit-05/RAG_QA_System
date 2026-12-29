@@ -34,9 +34,12 @@ from rag_qa.evaluation.gate import (
     ScoreItem,
     ScoresRun,
     ThresholdsError,
+    aggregate_of,
     answers_identity,
     below_generation_floors,
     digest_drift,
+    disagreements,
+    failures_of,
     load_answers,
     load_scores,
     load_thresholds,
@@ -806,8 +809,10 @@ def test_below_generation_floors() -> None:
 # ---- rag-eval check -----------------------------------------------------------------------
 
 
-def runs_for(world: World, **aggregate: float | None) -> tuple[AnswersRun, ScoresRun]:
-    """A committed run made from ``world`` as it is now: fresh, covering every question."""
+def runs_for(world: World, **scored: float | None) -> tuple[AnswersRun, ScoresRun]:
+    """A committed run made from ``world`` as it is now: fresh, covering every question.
+    ``scored`` sets what every item got, and the aggregates follow, as ``score`` writes them.
+    A metric set to ``None`` is one the judge's output never parsed for."""
     parts = world.parts()
     generator = Generator(
         ref="components.llms.mistral_ollama", model="mistral", digest=MISTRAL_DIGEST
@@ -831,14 +836,18 @@ def runs_for(world: World, **aggregate: float | None) -> tuple[AnswersRun, Score
             for r in world.golden
         ],
     )
-    values = {
-        "faithfulness": 0.9,
-        "answer_relevancy": 0.9,
-        "context_precision": 0.9,
-        "context_recall": 0.9,
-        "decline_rate": 1.0,
-        **aggregate,
-    }
+    values = {**dict.fromkeys(fp.METRICS, 0.9), **scored}
+    items = [
+        ScoreItem(
+            id=r["id"],
+            answerable=True,
+            scores=values,
+            failures={name: "parse" for name, value in values.items() if value is None},
+        )
+        if r["answerable"]
+        else ScoreItem(id=r["id"], answerable=False, declined=True)
+        for r in world.golden
+    ]
     scores = ScoresRun(
         generated_at=answers.generated_at,
         scored_at="2026-10-07T01:00:00Z",
@@ -859,9 +868,9 @@ def runs_for(world: World, **aggregate: float | None) -> tuple[AnswersRun, Score
             embedding_model="sentence-transformers/all-MiniLM-L6-v2",
         ),
         versions={"ragas": "0.4.3", "instructor": "1.17.0", "openai": "3.3.0"},
-        failures={name: Failures() for name in fp.METRICS},
-        aggregate=values,
-        items=[ScoreItem(id=r["id"], answerable=r["answerable"]) for r in world.golden],
+        failures=failures_of(items, {}),
+        aggregate=aggregate_of(items),
+        items=items,
     )
     return answers, scores
 
@@ -1066,11 +1075,8 @@ def test_with_ollama_asks_no_ollama_about_a_generator_that_is_not_one(
 def test_a_metric_the_judge_mostly_failed_to_score_fails_check(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The story's warning: a judge that misparses quietly produces confident numbers. The
-    # one item it scored is 1.0, so the mean alone would pass (S2-5's second review).
-    answers, scores = runs_for(world)
-    failures = dict(scores.failures, faithfulness=Failures(parse=1))
-    commit(world, answers, scores.model_copy(update={"failures": failures}))
+    # The story's warning: a judge that misparses quietly produces confident numbers.
+    commit(world, *runs_for(world, faithfulness=None))
     assert check(world) == EXIT_FLOOR_MISSED
     assert "faithfulness: 1 of 1 answerable items have no score (1 parse" in (
         capsys.readouterr().err
@@ -1086,6 +1092,87 @@ def test_unscored_items_within_max_unscored_pass(world: World) -> None:
     floors = GenerationFloors.model_validate(THRESHOLDS["generation"])
     run = scores.model_copy(update={"failures": failures, "items": items})
     assert too_many_unscored(run, floors) == []
+
+
+# ---- the aggregates are the items' (S3-11) --------------------------------------------------
+
+Edit = Callable[[dict[str, Any]], None]
+
+
+def edited(world: World, edit: Edit) -> None:
+    """Commit a passing run, then edit the scores file by hand."""
+    commit(world, *runs_for(world))
+    path = world.eval_dir / "runs" / "generation-latest.json"
+    data = json.loads(path.read_text())
+    edit(data)
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    ("edit", "said"),
+    [
+        pytest.param(
+            lambda d: d["items"][0]["scores"].update(faithfulness=0.8),
+            "faithfulness 0.9 recorded, 0.8 from the items",
+            id="an item's score",
+        ),
+        pytest.param(
+            lambda d: d["items"][1].update(declined=False),
+            "decline_rate 1.0 recorded, 0.0 from the items",
+            id="an item's decline",
+        ),
+        pytest.param(
+            lambda d: d["aggregate"].update(context_recall=0.95),
+            "context_recall 0.95 recorded, 0.9 from the items",
+            id="an aggregate",
+        ),
+        pytest.param(
+            lambda d: d["aggregate"].pop("decline_rate"),
+            "decline_rate none recorded, 1.0 from the items",
+            id="an aggregate removed",
+        ),
+        pytest.param(
+            lambda d: d["aggregate"].update(fluency=1.0),
+            "fluency 1.0 recorded, none from the items",
+            id="an aggregate of no metric",
+        ),
+        pytest.param(
+            lambda d: d["failures"]["faithfulness"].update(truncated=2),
+            "faithfulness 0 parse, 2 truncated, 0 no score recorded, "
+            "0 parse, 0 truncated, 0 no score from the items",
+            id="a failure count",
+        ),
+    ],
+)
+def test_a_hand_edit_of_the_scores_file_fails(
+    world: World, capsys: pytest.CaptureFixture[str], edit: Edit, said: str
+) -> None:
+    edited(world, edit)
+    assert check(world) == EXIT_FLOOR_MISSED
+    err = capsys.readouterr().err
+    assert "the scores file does not agree with its own items" in err and said in err
+
+
+def test_the_floors_are_held_to_the_items_not_to_the_aggregate_as_written(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A gate must not pass, nor print, a number its items do not give.
+    edited(world, lambda d: d["items"][0]["scores"].update(faithfulness=0.5))
+    assert check(world) == EXIT_FLOOR_MISSED
+    captured = capsys.readouterr()
+    assert "faithfulness 0.5 < 0.7" in captured.err
+    assert "0.500  0.700  BELOW" in captured.out
+
+
+def test_retries_are_kept_as_recorded(world: World) -> None:
+    # No item says how often the judge was asked again, so nothing can recompute it.
+    edited(world, lambda d: d["failures"]["faithfulness"].update(retried=7))
+    assert check(world) == EXIT_OK
+
+
+def test_the_committed_run_agrees_with_its_own_items() -> None:
+    scores = load_scores(REPO_ROOT / "eval" / "runs" / "generation-latest.json")
+    assert disagreements(scores) == []
 
 
 def test_a_base_model_never_recorded_is_not_held_against_the_run(world: World) -> None:

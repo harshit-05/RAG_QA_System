@@ -48,7 +48,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import fmean
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -72,12 +71,13 @@ from rag_qa.evaluation.fingerprint import (
 from rag_qa.evaluation.gate import (
     AnswerItem,
     AnswersRun,
-    Failures,
     JudgeRecord,
     OllamaError,
     ScoreItem,
     ScoresRun,
+    aggregate_of,
     answers_identity,
+    failures_of,
     ollama_context,
     ollama_digests,
     ollama_root,
@@ -281,12 +281,6 @@ def declines(answer: str, marker: str, must_not_contain: Sequence[str]) -> tuple
     return marker.lower() in text and not leaked, leaked
 
 
-def mean(values: Sequence[float | None]) -> float | None:
-    """The mean of the scored values, or ``None`` when nothing was scored."""
-    scored = [value for value in values if value is not None]
-    return fmean(scored) if scored else None
-
-
 # ---- the judge -------------------------------------------------------------------------
 
 
@@ -485,22 +479,6 @@ def resume_state(records: Sequence[ScoreRecord]) -> Resume:
     )
 
 
-def failures_of(scored: Sequence[ScoreItem], retried: Mapping[str, int]) -> dict[str, Failures]:
-    """Each metric's failures, counted from the scored items' own reasons."""
-    counts = {
-        name: Counter(i.failures[name] for i in scored if name in i.failures) for name in METRICS
-    }
-    return {
-        name: Failures(
-            parse=counts[name]["parse"],
-            truncated=counts[name]["truncated"],
-            no_score=counts[name]["no_score"],
-            retried=retried.get(name, 0),
-        )
-        for name in METRICS
-    }
-
-
 async def score(
     request: ScoreRequest,
     progress: Callable[[str], None] | None = None,
@@ -669,13 +647,6 @@ async def score(
 
     if served_context is None:  # this session scored no answerable item
         served_context = resume.served_context
-    aggregate: dict[str, float | None] = {
-        name: mean([i.scores.get(name) for i in scored if i.answerable]) for name in METRICS
-    }
-    unanswerable = [i for i in scored if not i.answerable]
-    aggregate["decline_rate"] = (
-        sum(bool(i.declined) for i in unanswerable) / len(unanswerable) if unanswerable else None
-    )
     return ScoresRun(
         generated_at=answers.generated_at,
         scored_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -701,6 +672,6 @@ async def score(
         ),
         versions=versions,
         failures=failures_of(scored, log.retried),
-        aggregate=aggregate,
+        aggregate=aggregate_of(scored),
         items=scored,
     )

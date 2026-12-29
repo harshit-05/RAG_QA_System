@@ -11,7 +11,9 @@ Tier 2 runs offline and is committed as two files in ``eval/runs/`` (ARCHITECTUR
 §2.4): ``answers-latest.json`` from ``rag-eval generate`` and ``generation-latest.json``
 from ``rag-eval score``. ``rag-eval check`` fails CI when a score is below its floor, or
 when the committed run is **stale**: its fingerprint (:mod:`.fingerprint`) no longer
-matches the checkout. Each moved part names the re-run that fixes it.
+matches the checkout. Each moved part names the re-run that fixes it. The scores file's
+aggregates and failure counts are recomputed from its items, never believed as written
+(S3-11): ``score`` and ``check`` share the arithmetic below.
 
 CI's model-free job runs ``check``, so this module stays light: pydantic, YAML, the
 fingerprint (``langchain_core`` at most) and the standard library's ``urllib`` for
@@ -24,8 +26,10 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from statistics import fmean
 from typing import Annotated, Any, Literal
 
 import yaml
@@ -261,6 +265,90 @@ class ScoresRun(_Run):
     failures: dict[str, Failures]
     aggregate: dict[str, float | None]
     items: list[ScoreItem]
+
+
+# ---- the aggregates, from the items ------------------------------------------------------
+
+
+def mean(values: Sequence[float | None]) -> float | None:
+    """The mean of the scored values, or ``None`` when nothing was scored."""
+    scored = [value for value in values if value is not None]
+    return fmean(scored) if scored else None
+
+
+def aggregate_of(items: Sequence[ScoreItem]) -> dict[str, float | None]:
+    """Each RAGAs metric's mean over the answerable items, and the decline rate over the
+    others. ``None`` where there is nothing to average."""
+    answerable = [item for item in items if item.answerable]
+    declined = [bool(item.declined) for item in items if not item.answerable]
+    return {
+        **{name: mean([item.scores.get(name) for item in answerable]) for name in METRICS},
+        "decline_rate": sum(declined) / len(declined) if declined else None,
+    }
+
+
+def failures_of(items: Sequence[ScoreItem], retried: Mapping[str, int]) -> dict[str, Failures]:
+    """Each metric's failures, counted from the scored items' own reasons."""
+    counts = {
+        name: Counter(i.failures[name] for i in items if name in i.failures) for name in METRICS
+    }
+    return {
+        name: Failures(
+            parse=counts[name]["parse"],
+            truncated=counts[name]["truncated"],
+            no_score=counts[name]["no_score"],
+            retried=retried.get(name, 0),
+        )
+        for name in METRICS
+    }
+
+
+def recomputed(scores: ScoresRun) -> ScoresRun:
+    """``scores`` with its aggregates and failure counts computed from its items, for the
+    floors to be held to. ``retried`` stays as recorded: no item keeps it, and no gate
+    reads it."""
+    retried = {name: failures.retried for name, failures in scores.failures.items()}
+    return scores.model_copy(
+        update={
+            "aggregate": aggregate_of(scores.items),
+            "failures": failures_of(scores.items, retried),
+        }
+    )
+
+
+def disagreements(scores: ScoresRun) -> list[str]:
+    """Whether the file's aggregates and failure counts are what its items give, as at most
+    one line that names every metric that is not: a hand edit, or a merge conflict resolved
+    by hand (S2-5b's second review).
+
+    Compared exactly. ``score`` computed them with these functions, ``fmean`` rounds once,
+    and JSON keeps every bit of a float.
+    """
+    actual = recomputed(scores)
+    found = [
+        f"{name} {_said(recorded.get(name))} recorded, {_said(computed.get(name))} from the items"
+        for recorded, computed in (
+            (scores.aggregate, actual.aggregate),
+            (scores.failures, actual.failures),
+        )
+        for name in [*computed, *(name for name in recorded if name not in computed)]
+        # A metric missing on one side is a difference too, even where its value is null.
+        if (name in recorded, recorded.get(name)) != (name in computed, computed.get(name))
+    ]
+    if not found:
+        return []
+    return [
+        (
+            f"the scores file does not agree with its own items ({'; '.join(found)}): "
+            "restore it as score wrote it, or re-run score"
+        )
+    ]
+
+
+def _said(value: float | Failures | None) -> str:
+    if isinstance(value, Failures):
+        return f"{value.parse} parse, {value.truncated} truncated, {value.no_score} no score"
+    return "none" if value is None else str(value)
 
 
 def _load_run[RunT: _Run](model: type[RunT], path: Path, what: str) -> RunT:

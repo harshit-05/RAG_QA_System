@@ -100,8 +100,8 @@ def test_an_unanswerable_ground_truth_without_the_marker_is_refused() -> None:
 
 
 def test_the_mean_leaves_out_what_was_not_scored() -> None:
-    assert rs.mean([1.0, None, 0.5]) == 0.75
-    assert rs.mean([None, None]) is None
+    assert gate.mean([1.0, None, 0.5]) == 0.75
+    assert gate.mean([None, None]) is None
 
 
 def test_an_empty_answer_or_no_context_is_never_sent_to_the_judge() -> None:
@@ -637,7 +637,7 @@ def test_resume_state_rebuilds_from_the_last_record() -> None:
     assert (state.calls, state.max_prompt, state.retried["faithfulness"]) == (8, 80, 8)
     assert state.served_context == 8192  # the last one any session polled
     assert rs.resume_state([]).items == {}
-    failures = rs.failures_of(list(state.items.values()), state.retried)
+    failures = gate.failures_of(list(state.items.values()), state.retried)
     assert failures["faithfulness"] == gate.Failures(parse=2, retried=8)
     assert failures["context_recall"] == gate.Failures()
 

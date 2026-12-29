@@ -2524,8 +2524,8 @@ diffed this backlog against `main`'s: no line was dropped.
   policy line above). **Re-deferred at the Phase 2 exit:** the extra runs only on a
   maintainer's machine or a notebook, against local Ollama, and a bump alone costs a
   re-score.
-- **S3-11 — `rag-eval check` recomputes the aggregates from the items** (S2-5b's second
-  review). It reads `aggregate` and `failures` from `generation-latest.json` as written.
+- **Closed by S3-11 (2026-12-30): `rag-eval check` recomputes the aggregates from the items**
+  (S2-5b's second review). It reads `aggregate` and `failures` from `generation-latest.json` as written.
   `score` writes them consistently, and the baseline recomputes exactly. But a hand edit,
   or a merge conflict in that file resolved by hand, could pass a gate its items fail. A
   few lines in `run_check`: refuse a file whose aggregates disagree with its items.

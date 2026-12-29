@@ -928,7 +928,9 @@ deliberately.
 
 **Honest limit: CI checks the committed tier-2 result. It does not recompute it.** A solo
 maintainer vouches for a run by committing it. The answers file committed beside the scores
-lets a reviewer see what was judged.
+lets a reviewer see what was judged. Since S3-11, `check` does recompute the aggregates and the
+failure counts from the scores file's own items, holds the floors to those, and refuses a file that
+disagrees with them. That catches a hand edit or a badly merged conflict, not a forged item.
 
 The fingerprint covers configuration, data and the rendered prompt. It does **not** cover:
 

@@ -21,13 +21,13 @@ from any directory. A path given on the command line is relative to the working
 directory, as usual.
 
 Exit codes, for every command: **0** it ran and passed; **1** it ran and failed: a floor
-is missed, or (``check``) the committed run is stale; **2** it could not run: a bad
-config, dataset, thresholds or run file, Qdrant unusable (``retrieval`` and ``generate``,
-which check it first), no usable index, Ollama or the judge unusable,
-a file it cannot write, a command-line usage error (as ``argparse`` uses), or any other
-error while running (printed with its traceback). So exit 1 only ever means a measured
-verdict, which is how CI reads it (S2-3's second review). ``generate`` and ``score``
-never exit 1: they record, and ``check`` judges.
+is missed, or (``check``) the committed run is stale or its aggregates are not what its
+items give; **2** it could not run: a bad config, dataset, thresholds or run file, Qdrant
+unusable (``retrieval`` and ``generate``, which check it first), no usable index, Ollama or
+the judge unusable, a file it cannot write, a command-line usage error (as ``argparse``
+uses), or any other error while running (printed with its traceback). So exit 1 only ever
+means a measured verdict, which is how CI reads it (S2-3's second review). ``generate`` and
+``score`` never exit 1: they record, and ``check`` judges.
 
 ``generate`` and ``score`` keep each finished item in a checkpoint beside the file they
 write (``answers-latest.partial.jsonl`` for ``answers-latest.json``). Run the same command
@@ -66,11 +66,13 @@ from rag_qa.evaluation.gate import (
     below_floors,
     below_generation_floors,
     digest_drift,
+    disagreements,
     load_answers,
     load_scores,
     load_thresholds,
     ollama_digests,
     ollama_root,
+    recomputed,
     stale,
     too_many_unscored,
     uncovered,
@@ -568,12 +570,15 @@ def run_check(args: argparse.Namespace) -> int:
                 f"(S2-5b sets them from the first baseline)"
             )
         answers = load_answers(runs / ANSWERS_FILE)
-        scores = load_scores(runs / SCORES_FILE)
+        recorded = load_scores(runs / SCORES_FILE)
         current = fingerprint(setup.config, setup.golden, setup.eval_dir)
     except (_CannotRun, ThresholdsError, RunFileError, FingerprintError) as e:
         return _cannot_run(e)
 
+    # The floors are held to what the items give, never to the file's own summary (S3-11).
+    scores = recomputed(recorded)
     problems = stale(answers, scores, current) + uncovered(setup.golden, answers, scores)
+    problems += disagreements(recorded)
     if args.with_ollama:
         roots = {ollama_root(evaluation_of(setup.config).judge.base_url)}
         if answers.generator.model is not None:  # an Ollama model, with a digest to compare
@@ -726,8 +731,9 @@ def build_parser() -> argparse.ArgumentParser:
         "check",
         "check the committed tier-2 run against the floors and this checkout (no models)",
         "Check the committed tier-2 run: its fingerprint against this checkout (a stale run "
-        "fails, naming the re-run that fixes it), its coverage of the golden set, and its "
-        "scores against the generation floors. Needs no models and no Ollama.",
+        "fails, naming the re-run that fixes it), its coverage of the golden set, its aggregates "
+        "against its own items, and its scores against the generation floors. Needs no models "
+        "and no Ollama.",
     )
     check_.add_argument(
         "--with-ollama",

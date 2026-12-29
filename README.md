@@ -967,6 +967,9 @@ produced it, and `check` fails on any part that moved, naming the re-run that fi
 - **nothing:** comments, a question's `notes` or `expected_sources`, and runtime-only llm
   keys such as `keep_alive`.
 
+`check` also recomputes the averages and the failure counts from the file's own items, and
+refuses a file that was edited by hand.
+
 Code is not fingerprinted: after a change that alters answers, re-run tier 2 by hand.
 The v0.3 baseline is faithfulness 0.908, answer relevancy 0.719, context precision
 0.920, context recall 1.000 and decline rate 0.6, and each floor is 0.05 below. A hand
