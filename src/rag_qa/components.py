@@ -16,7 +16,9 @@ function, and it always reads ``pipeline.ingestion.embedder``.
 ``rag-query`` and ``rag-eval generate`` share (S2-7, S2-8, S3-6). It lives here, not in the
 ``api`` package, because the CLI never imports that package (ARCHITECTURE.md §2.2).
 :func:`build_store` is the vector store's one build path, and every command checks the store
-before anything else (DEC-19).
+before anything else (DEC-19). :func:`index_mismatch` is the one rule for whether the config can
+use an index, which the query side asks of the live one and ``rag-backup restore`` of a
+backup (DEC-25).
 
 **Timeouts and the hosted fallback** (DEC-21, S3-6). :func:`build_llm` and
 :func:`build_fallback_llm` turn a timeout spelled as its phases into its HTTP client's own
@@ -39,7 +41,13 @@ from pydantic import ValidationError
 
 from rag_qa import resilience
 from rag_qa.config import ConfigError
-from rag_qa.manifest import SparseRecord, sparse_record
+from rag_qa.manifest import (
+    Manifest,
+    SparseRecord,
+    embedder_identity,
+    same_sparse,
+    sparse_record,
+)
 from rag_qa.registry import build_object
 from rag_qa.schema import CLIENT_KWARGS, RagConfig
 from rag_qa.settings import (
@@ -121,6 +129,47 @@ def configured_sparse(config: RagConfig) -> SparseRecord | None:
     (:func:`rag_qa.manifest.same_sparse`)."""
     ref = config.pipeline.ingestion.sparse_encoder
     return None if ref is None else sparse_record(ref, config.component(ref).spec())
+
+
+@dataclass(frozen=True)
+class Mismatch:
+    """Why ``config`` cannot use an index: ``problem`` follows "the index …", and ``rebuild``
+    is the command that makes one it can."""
+
+    problem: str
+    rebuild: str
+
+
+def index_mismatch(config: RagConfig, manifest: Manifest) -> Mismatch | None:
+    """Why ``config`` cannot query the index ``manifest`` describes, or ``None`` when it can.
+
+    The embedder's identity must match, and with a hybrid retriever the sparse encoder's too.
+    Reads the manifest and the config only, and loads no model. The dimension, the identity's
+    backstop, needs the embedder, so :func:`rag_qa.chain.open_retrieval` checks it.
+    """
+    ref = config.pipeline.ingestion.embedder
+    if manifest.embedder.identity != embedder_identity(config.component(ref).spec()):
+        then = f"{ref} as it was then" if manifest.embedder.ref == ref else manifest.embedder.ref
+        return Mismatch(
+            f"was built with a different embedder ({then}) than the config's ({ref}), and "
+            f"their vectors cannot be compared",
+            f"rag-ingest --rebuild to rebuild it with {ref}",
+        )
+    # A hybrid retriever searches the index's sparse vectors with queries this config's encoder
+    # makes: they must be that encoder's (DEC-20). A dense one ignores them.
+    hybrid = config.retriever(config.pipeline.query.retriever).is_hybrid
+    if hybrid and not same_sparse(manifest.sparse, configured_sparse(config)):
+        had = (
+            "no sparse vectors"
+            if manifest.sparse is None
+            else f"sparse vectors from another encoder ({manifest.sparse.ref} as it was then)"
+        )
+        return Mismatch(
+            f"has {had}, but the config's retriever {config.pipeline.query.retriever} is "
+            f"hybrid and searches those of {config.pipeline.ingestion.sparse_encoder}",
+            "rag-ingest to rebuild it",
+        )
+    return None
 
 
 def build_splitter(config: RagConfig, extension: str | None = None) -> Any:

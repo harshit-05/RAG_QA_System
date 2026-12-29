@@ -65,6 +65,13 @@ def test_ingest_never_loads_the_query_chain() -> None:
     assert sorted(m for m in loaded if m == "rag_qa.api" or m.startswith("rag_qa.api.")) == []
 
 
+def test_the_writer_lock_imports_the_standard_library_only() -> None:
+    # Shared by rag-ingest, the API's jobs and rag-backup (S3-10), so it brings in nothing.
+    assert sorted(
+        m for m in modules_loaded_by("rag_qa.writer_lock") if m.startswith("rag_qa.")
+    ) == ["rag_qa.writer_lock"]
+
+
 def test_rag_query_never_loads_the_api_and_does_load_readline() -> None:
     # §2.2: the CLI never imports the API package. The start-up check both use lives in
     # components for that reason (S2-8). readline is imported for its side effect alone:
