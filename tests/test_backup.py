@@ -391,6 +391,93 @@ def test_a_restore_that_fails_leaves_the_live_index_and_exits_1(
     assert host.state() == before
 
 
+def test_a_restore_whose_switch_is_unknown_does_not_say_nothing_was_published(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert host.run("create") == 0
+    before = live_generation(host.client)
+
+    def unknown(*args: Any, **kwargs: Any) -> Any:
+        error = StoreUnavailableError("Qdrant went away")
+        error.outcome_unknown = True
+        raise error
+
+    monkeypatch.setattr(backup, "restore", unknown)
+    assert host.run("restore", str(host.snapshots[0])) == 1
+    err = capsys.readouterr().err
+    assert "not known whether" in err and "as it was" not in err
+    assert f"it was {before}" in err and "/aliases" in err
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("http://qdrant:6333", "http://127.0.0.1:6333"),
+        ("http://127.0.0.1:16333/", "http://127.0.0.1:16333"),
+        ("https://qdrant.example.com", "https://qdrant.example.com"),
+    ],
+)
+def test_the_printed_commands_reach_qdrant_from_the_host(
+    qdrant: QdrantClient, monkeypatch: pytest.MonkeyPatch, url: str, shown: str
+) -> None:
+    monkeypatch.setenv("RAG_QDRANT_URL", url)  # it overrides the store's own
+    store = QdrantStore(url=url, collection=COLLECTION, client=qdrant)
+    assert f"curl -sS -X POST {shown}/collections/aliases " in backup.switch_command(store, "g")
+    assert f"curl -sS {shown}/aliases " in backup.aliases_command(store)
+
+
+def test_the_published_address_is_compose_s_and_the_docker_config_s() -> None:
+    root = Path(__file__).resolve().parent.parent
+    assert f"http://{backup.STACK_HOST}:6333" in (root / "config.docker.yaml").read_text()
+    published_on = backup.STACK_PUBLISHED_URL.removeprefix("http://")
+    assert f'"{published_on}:6333"' in (root / "compose.yaml").read_text()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+@pytest.mark.parametrize("command", ["list", "restore"])
+def test_a_folder_that_cannot_be_read_is_refused_not_called_empty(
+    host: Host, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    assert host.run("create") == 0
+    (path,) = host.snapshots
+    capsys.readouterr()
+    host.folder.chmod(0o000)
+    try:
+        args = [command] if command == "list" else [command, str(path)]
+        assert host.run(*args) == 2
+    finally:
+        host.folder.chmod(0o700)
+    out = capsys.readouterr()
+    assert "Permission denied" in out.err and "No backups" not in out.err
+
+
+def test_a_sidecar_that_cannot_be_put_in_place_leaves_no_snapshot(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.replace
+
+    def second_fails(source: Path, dest: Path) -> None:
+        if str(dest).endswith(".json"):
+            raise OSError(28, "No space left on device")
+        real(source, dest)
+
+    monkeypatch.setattr(backup.os, "replace", second_fails)
+    assert host.run("create") == 1
+    assert list(host.folder.iterdir()) == []
+
+
+def test_a_prune_that_fails_says_the_backup_was_made(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def failing(*args: Any) -> Any:
+        raise OSError(13, "Permission denied", "an-old-one")
+
+    monkeypatch.setattr(backup, "_prune", failing)
+    assert host.run("create") == 1
+    assert "was made, but older ones may remain" in capsys.readouterr().err
+    assert len(host.snapshots) == 1
+
+
 def test_a_failed_prune_after_the_switch_is_still_a_restore(
     host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

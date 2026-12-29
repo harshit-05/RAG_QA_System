@@ -179,6 +179,10 @@ _REQUEST_ENDS: ContextVar[float | None] = ContextVar("request_ends", default=Non
 class StoreError(Exception):
     """Qdrant answered, but not as the store needs. The message says what it said."""
 
+    #: Set on the error of an alias switch that could not be read back either: the server may
+    #: have applied it, so nobody may say that nothing was published.
+    outcome_unknown: bool = False
+
 
 class StoreUnavailableError(StoreError):
     """Qdrant cannot be reached, did not answer in time, or refused the request. Every
@@ -861,11 +865,14 @@ def write_generation(
 
 def _publish(store: QdrantStore, generation: str) -> None:
     """Switch the alias to ``generation``. A request that fails is read back: when the alias
-    names the generation, the server applied it, and only its answer was lost."""
+    names the generation, the server applied it, and only its answer was lost. A read-back
+    that fails too marks the error :attr:`StoreError.outcome_unknown`."""
     try:
         _switch(store, generation)
-    except StoreError:
-        if not _switched_to(store, generation):
+    except StoreError as e:
+        switched = _switched_to(store, generation)
+        if not switched:
+            e.outcome_unknown = switched is None
             raise
 
 
@@ -912,8 +919,9 @@ def _vectors(dense: list[float], sparse: SparseVector | None) -> dict[str, Any]:
     return {VECTOR: dense, SPARSE: _sparse(sparse)}
 
 
-def _switched_to(store: QdrantStore, generation: str) -> bool:
-    """Whether the alias names ``generation``, read back after its switch request failed.
+def _switched_to(store: QdrantStore, generation: str) -> bool | None:
+    """Whether the alias names ``generation``, read back after its switch request failed;
+    ``None`` when it could not be read.
 
     The server may have applied the switch and lost only the answer (a read timeout, a
     reset connection). Then the run published, and must say so rather than "published
@@ -929,7 +937,7 @@ def _switched_to(store: QdrantStore, generation: str) -> bool:
                 store.client.get_aliases
             )
     except StoreError:
-        return False
+        return None
     return any(
         a.alias_name == store.collection and a.collection_name == generation for a in found.aliases
     )
@@ -1030,10 +1038,19 @@ def _snapshot_client(store: QdrantStore) -> Iterator[QdrantClient]:
         client.close()
 
 
+def _aside[T](store: QdrantStore, request: Callable[[], T], *, generation: str) -> T:
+    """``request``, about a generation's snapshot files: retried as :func:`_call` retries, but
+    outside the breaker. A folder the server cannot read answers 500, and three of those would
+    open the breaker and refuse the deletion of the generation itself (S3-10's first review).
+    """
+    with _translated(store, generation):
+        return resilience.retrying(resilience.QDRANT_ATTEMPTS, _transient)(request)
+
+
 def _snapshot_names(store: QdrantStore, generation: str) -> set[str]:
     """The snapshots the server holds of ``generation``; none when it has gone."""
     try:
-        found = _call(
+        found = _aside(
             store, partial(store.client.list_snapshots, generation), generation=generation
         )
     except GenerationGoneError:
@@ -1048,7 +1065,7 @@ def _delete_snapshots(
     already counts as deleted, as a repeat after a lost answer finds."""
     for name in sorted(_snapshot_names(store, generation).difference(keep)):
         try:
-            _call(
+            _aside(
                 store,
                 partial(store.client.delete_snapshot, generation, name, wait=True),
                 generation=generation,
@@ -1145,7 +1162,11 @@ def restore(store: QdrantStore, path: Path, manifest: Manifest, *, sha256: str) 
             checksum=sha256,
             snapshot=file,
         )
-    _delete_snapshots(store, name)  # the copy the upload left
+    try:
+        _delete_snapshots(store, name)  # the copy the upload left
+    except StoreError as e:
+        # The upload succeeded: publish it. recover() deletes the copy with its generation.
+        logger.warning("Could not delete the server's copy of the snapshot: %s", e)
     metadata = _metadata(store, name)
     if isinstance(metadata, _Gone):
         raise StoreError(f"the restored generation {name} disappeared")

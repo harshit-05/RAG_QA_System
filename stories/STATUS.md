@@ -17,6 +17,8 @@ prerequisites").
   1.3 s. The contexts are IDENTICAL to S3-2's, and `rag-eval check` exits 0.
 - **The live generation has a new name,** `rag_qa--gen-20261229T090943252597Z-782721e8`. It
   is a copy of `…7f20891e`, which is kept as the previous one until the next publish.
+- **Its first review** found no defect in the restore's order and eight smaller ones, all fixed
+  (the story, "First review").
 - **Found by its plan:** a restore that recovered only at its end would have deleted the real
   generation and kept the fake one, so it recovers first.
 

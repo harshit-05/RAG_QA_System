@@ -28,6 +28,7 @@ ARTIFACT = re.compile(
     r"|^vectorstore/"
     r"|^var/"
     r"|^backups/"
+    r"|^caddy-data/"
     r"|\.(pyc|faiss|pkl|parquet|webm|mp4|mkv|save)$"
 )
 
@@ -63,6 +64,7 @@ def test_no_build_artifacts_index_or_media_are_tracked() -> None:
         ("corpus/2412.14140v2.pdf", False),  # corpus PDFs are tracked on purpose
         ("var/ingest.lock", True),  # paths.state (S3-2)
         ("backups/rag_qa/20261229T120000000000Z-x.snapshot", True),  # paths.backups (S3-10)
+        ("caddy-data/caddy/pki/authorities/local/root.key", True),  # the runbook's copy
         ("src/rag_qa/backup.py", False),
         ("src/rag_qa/var/state.py", False),  # a package of that name is not the folder
         ("tests/test_registry.py", False),

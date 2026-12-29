@@ -1122,6 +1122,10 @@ class FakeQdrant:
         self, request: httpx.Request, name: str, ok: Callable[[Any], httpx.Response]
     ) -> httpx.Response:
         """The snapshot endpoints of the collection ``name``: 404 once it has gone."""
+        if request.url.path.endswith("/snapshots/upload"):  # creates it, and leaves a copy
+            self.collections.add(name)
+            self.snapshots[name] = {"uploaded.snapshot": b"x"}
+            return ok(True)
         if name not in self.collections:
             return httpx.Response(404, json={"status": {"error": "Not found"}, "time": 0})
         held = self.snapshots.setdefault(name, {})
@@ -1731,3 +1735,105 @@ def test_which_server_a_snapshot_suits(taken: str, server: str, suits: bool) -> 
     assert (problem is None) is suits
     if problem is not None:
         assert taken in problem and server in problem
+
+
+ORPHAN = "rag_qa--gen-20261020T000000000000Z-0000000b"
+
+
+def test_a_snapshot_listing_that_keeps_failing_does_not_open_the_breaker(
+    snapshots: tuple[FakeQdrant, QdrantStore], caplog: pytest.LogCaptureFixture
+) -> None:
+    # Through the breaker, three 500s would refuse the deletion of the orphan itself, on
+    # this run and on every later one.
+    fake, store = snapshots
+    fake.collections.add(ORPHAN)
+    fake.aliases = {COLLECTION: GENERATION}
+    fake.script[f"GET /collections/{ORPHAN}/snapshots"] = [500] * 3
+    with caplog.at_level(logging.WARNING):
+        assert recover(store) == [ORPHAN]
+    assert ORPHAN not in fake.collections and store.breaker.state == "closed"
+    assert f"Could not delete the snapshots of {ORPHAN}" in caplog.text
+
+
+def test_recovery_stops_when_qdrant_cannot_be_reached_for_a_snapshot(
+    snapshots: tuple[FakeQdrant, QdrantStore],
+) -> None:
+    fake, store = snapshots
+    fake.collections.add(ORPHAN)
+    fake.aliases = {COLLECTION: GENERATION}
+    fake.script[f"GET /collections/{ORPHAN}/snapshots"] = [REFUSED] * 3
+    with pytest.raises(StoreUnavailableError):
+        recover(store)
+    assert ORPHAN in fake.collections
+
+
+@pytest.mark.parametrize("call", ["snapshot", "restore"])
+def test_the_snapshot_client_has_the_key_and_the_long_timeout(
+    snapshots: tuple[FakeQdrant, QdrantStore],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+) -> None:
+    fake, store = snapshots
+    connected: list[tuple[Any, ...]] = []
+
+    def connect(*args: Any) -> QdrantClient:
+        connected.append(args)
+        return fake_store(fake).client
+
+    monkeypatch.setattr(vectorstore, "connect", connect)
+    monkeypatch.setenv("RAG_QDRANT_API_KEY", "a-key")
+    if call == "snapshot":
+        vectorstore.snapshot(store, GENERATION, tmp_path / "a.snapshot")
+    else:
+        (tmp_path / "a.snapshot").write_bytes(b"x")
+        monkeypatch.setattr(vectorstore, "_metadata", lambda store, name: vectorstore._GONE)
+        with pytest.raises(StoreError, match="disappeared"):
+            vectorstore.restore(store, tmp_path / "a.snapshot", manifest(), sha256="0" * 64)
+    (args,) = connected
+    url, key, timeout = args
+    assert (url, key.get_secret_value() if hasattr(key, "get_secret_value") else key) == (
+        store.url,
+        "a-key",
+    )
+    assert timeout == vectorstore.SNAPSHOT_TIMEOUT_S
+
+
+def test_an_upload_s_copy_that_cannot_be_deleted_does_not_stop_the_restore(
+    snapshots: tuple[FakeQdrant, QdrantStore],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, store = snapshots
+    published: list[str] = []
+    wanted = manifest()
+    chunks = sum(record.chunks for record in wanted.documents.values())
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise StoreError("no")
+
+    monkeypatch.setattr(vectorstore, "_delete_snapshots", refused)
+    monkeypatch.setattr(vectorstore, "_metadata", lambda store, name: {})
+    monkeypatch.setattr(vectorstore, "_publish", lambda store, name: published.append(name))
+    monkeypatch.setattr(store.client, "count", lambda *a, **k: models.CountResult(count=chunks))
+    monkeypatch.setattr(store.client, "update_collection", lambda *a, **k: True)
+    (tmp_path / "a.snapshot").write_bytes(b"x")
+    with caplog.at_level(logging.WARNING):
+        done = vectorstore.restore(store, tmp_path / "a.snapshot", wanted, sha256="0" * 64)
+    assert published == [done.generation]
+    assert "Could not delete the server's copy" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("read_back", "unknown"), [([REFUSED] * 3, True), ([], False)], ids=["unreadable", "read"]
+)
+def test_a_switch_that_cannot_be_read_back_says_its_outcome_is_unknown(
+    read_back: list[Any], unknown: bool
+) -> None:
+    fake = FakeQdrant()
+    fake.script["POST /collections/aliases"] = [400]
+    fake.script["GET /aliases"] = read_back
+    with pytest.raises(StoreError) as exc:
+        vectorstore._publish(fake_store(fake), GENERATION)
+    assert exc.value.outcome_unknown is unknown

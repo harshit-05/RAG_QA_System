@@ -28,7 +28,8 @@ that no recovery deletes the generation while it is copied. A second writer exit
 
 ``rag-backup`` exit codes: **0** done; **1** it failed after it started: an error of Qdrant's, a
 damaged download, a full disk. A failed ``create`` adds no backup and removes none, and a failed
-``restore`` leaves the live index as it was, unless it says that it published. **2** it could not
+``restore`` leaves the live index as it was, unless it says that it published, or that it cannot
+tell (the alias switch failed, and so did reading the alias back). **2** it could not
 start, and changed nothing: a configuration or usage error, Qdrant out of reach, another writer
 running, no index to back up, or a backup that must not be restored here.
 """
@@ -45,6 +46,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -80,6 +82,10 @@ SIDECAR_SUFFIX: Final = ".json"
 PARTIAL_SUFFIX: Final = ".part"
 #: Backup names start with their time, so they sort in the order they were made.
 _STAMP: Final = "%Y%m%dT%H%M%S%fZ"
+#: The stack's name for its Qdrant (``config.docker.yaml``), which its host cannot resolve, and
+#: the address ``compose.yaml`` publishes it on there: a command a person runs uses that one.
+STACK_HOST: Final = "qdrant"
+STACK_PUBLISHED_URL: Final = "http://127.0.0.1:6333"
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +135,11 @@ def read_backup(path: Path) -> Backup:
     :class:`BackupRefusedError` when either file is missing or the sidecar cannot be read."""
     if path.suffix != SNAPSHOT_SUFFIX:
         raise BackupRefusedError(f"{path} is not a backup: name its {SNAPSHOT_SUFFIX} file")
-    if not path.is_file():
+    try:
+        is_file = path.is_file()
+    except OSError as e:
+        raise BackupRefusedError(f"cannot read {path}: {e.strerror or e}") from e
+    if not is_file:
         raise BackupRefusedError(f"there is no backup {path}")
     beside = _sidecar_path(path)
     try:
@@ -148,16 +158,20 @@ def read_backup(path: Path) -> Backup:
 
 
 def find_backups(folder: Path) -> tuple[list[Backup], list[str]]:
-    """The backups in ``folder``, newest first, and why each other snapshot there is not one."""
+    """The backups in ``folder``, newest first, and why each other snapshot there is not one.
+    Raises ``OSError`` for a folder that exists and cannot be listed."""
     found, problems = [], []
-    if folder.is_dir():
-        for path in sorted(folder.glob(f"*{SNAPSHOT_SUFFIX}"), reverse=True):
-            if path.name.startswith("."):
-                continue
-            try:
-                found.append(read_backup(path))
-            except BackupRefusedError as e:
-                problems.append(str(e))
+    try:
+        names = os.listdir(folder)  # glob would call an unreadable folder empty
+    except FileNotFoundError:
+        names = []
+    for name in sorted(names, reverse=True):
+        if name.startswith(".") or not name.endswith(SNAPSHOT_SUFFIX):
+            continue
+        try:
+            found.append(read_backup(folder / name))
+        except BackupRefusedError as e:
+            problems.append(str(e))
     return found, problems
 
 
@@ -244,7 +258,11 @@ def create(config: RagConfig, store: QdrantStore, *, keep: int = KEEP) -> tuple[
                 text = json.dumps(sidecar.model_dump(mode="json"), indent=2, ensure_ascii=False)
                 _write_new(partial[1], f"{text}\n")
                 os.replace(partial[0], path)
-                os.replace(partial[1], beside)
+                try:
+                    os.replace(partial[1], beside)
+                except BaseException:
+                    path.unlink(missing_ok=True)  # without its sidecar it is no backup
+                    raise
                 _sync(folder)
             finally:
                 for left in partial:
@@ -306,17 +324,48 @@ def restore_backup(config: RagConfig, store: QdrantStore, path: Path) -> Restore
     backup, manifest = checked(config, store, path)
     with writer_lock(config.paths.state):
         replaced = store.alias_target()
-        with _failing("Nothing was published: the live index is as it was"):
+        unpublished = "Nothing was published: the live index is as it was"
+        with _failing(unpublished):
             leftovers = recover(store)
-            if leftovers:
-                logger.info("Removed what an earlier run left behind: %s", ", ".join(leftovers))
+        if leftovers:
+            logger.info("Removed what an earlier run left behind: %s", ", ".join(leftovers))
+        try:
             published = restore(store, path, manifest, sha256=backup.sidecar.sha256)
+        except StoreError as e:
+            if e.outcome_unknown:
+                unpublished = (
+                    f"It is not known whether the restored index was published. Before "
+                    f"restoring again, see which generation {store.collection} names (it was "
+                    f"{replaced or 'none'}): a second restore over a published one would delete "
+                    f"that one.\n  {aliases_command(store)}\nA generation newer than that one "
+                    f"means the restore is live"
+                )
+            raise BackupFailedError(f"{e}. {unpublished}") from e
+        except OSError as e:
+            raise BackupFailedError(
+                f"{e.strerror or e}: {e.filename or 'a file'}. {unpublished}"
+            ) from e
         try:
             recover(store)  # prune: the replaced generation stays, older ones go
         except StoreError as e:
             # Best effort, as in rag-ingest: the restored index is live, and the next run retries.
             logger.warning("Could not remove an old generation: %s", e)
     return Restored(published.generation, replaced)
+
+
+def _curl(store: QdrantStore, path: str, *, post: bool = False) -> str:
+    """A ``curl`` of ``path`` for a person to run, on the host when this is the stack's
+    container. It names the key's variable, never the key, and shows why it failed."""
+    url = store.url.rstrip("/")
+    if urlsplit(url).hostname == STACK_HOST:
+        url = STACK_PUBLISHED_URL
+    method = " -X POST" if post else ""
+    return f'curl -sS{method} {shlex.quote(url + path)} -H "api-key: $RAG_QDRANT_API_KEY"'
+
+
+def aliases_command(store: QdrantStore) -> str:
+    """The shell command that shows which generation each alias names."""
+    return _curl(store, "/aliases")
 
 
 def switch_command(store: QdrantStore, generation: str) -> str:
@@ -330,9 +379,8 @@ def switch_command(store: QdrantStore, generation: str) -> str:
         ]
     }
     return (
-        f"curl -s -X POST {shlex.quote(store.url.rstrip('/') + '/collections/aliases')} "
-        f"-H 'content-type: application/json' "
-        f'-H "api-key: $RAG_QDRANT_API_KEY" -d {shlex.quote(json.dumps(actions))}'
+        f"{_curl(store, '/collections/aliases', post=True)} "
+        f"-H 'content-type: application/json' -d {shlex.quote(json.dumps(actions))}"
     )
 
 
@@ -398,7 +446,10 @@ def _chunks(manifest: dict[str, Any]) -> str:
 
 
 def _list(folder: Path) -> int:
-    backups, problems = find_backups(folder)
+    try:
+        backups, problems = find_backups(folder)
+    except OSError as e:
+        raise BackupRefusedError(f"cannot list {folder}: {e.strerror or e}") from e
     for problem in problems:
         print(f"Not a backup: {problem}.", file=sys.stderr)
     if not backups:

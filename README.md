@@ -624,7 +624,7 @@ What a host holds that a fresh clone does not, and what brings each back:
 | `corpus/` and `config*.yaml` | the source of truth: the index is built from them, `config.local.yaml` included, which git ignores | git, or a copy of the files | put them back, then `rag-ingest` |
 | `var/api-keys.json` | the API keys, as hashes only; without it every key must be made again | a copy | put it back; a running server sees it within 5 s |
 | `.env` | Qdrant's key, the API token, the fallback's key. These are secrets: keep the copy as you keep passwords | an encrypted copy | put it back, then `docker compose up -d` |
-| the `caddy-data` volume | Caddy's own CA, which your clients may trust, or its Let's Encrypt account and certificates | `docker compose cp caddy:/data ./caddy-data`: private keys, so keep it as `.env` | `docker compose cp ./caddy-data/. caddy:/data`, then `docker compose restart caddy` |
+| the `caddy-data` volume | Caddy's own CA, which your clients may trust, or its Let's Encrypt account and certificates | `docker compose cp caddy:/data ./caddy-data`: private keys, so keep it as `.env` (git ignores `caddy-data/`) | `docker compose cp ./caddy-data/. caddy:/data`, then `docker compose restart caddy` |
 | the index | it answers the questions; it can be rebuilt | `rag-backup create` | `rag-backup restore`, or `rag-ingest` |
 
 `rag-backup` covers the last row. The job records in `var/jobs.sqlite3` are a history, and not
@@ -660,7 +660,11 @@ live index stays as it was.
   patch or later, or on the next minor), and an alias that `rag-ingest` did not make. `--dry-run`
   asks the same questions.
 - **To switch back,** run the command it prints. It points the alias at the version that was live
-  before. The next `rag-ingest` then deletes the restored one, which is newer.
+  before. The next `rag-ingest` then deletes the restored one, which is newer. It needs
+  `RAG_QDRANT_API_KEY` in your shell; after a restore run with `docker compose run`, it names
+  `127.0.0.1:6333`, for the host.
+- **If the switch fails and Qdrant cannot be asked whether it happened,** the command says so and
+  prints a `curl` that shows what `rag_qa` names. Run it before restoring again.
 - **Restoring over a bad ingest:** a restore keeps whatever was live as the previous version. If
   that was a bad ingest, the older good version is deleted, and the printed command points back
   at the bad one. The backup is then your only good copy, so keep it.

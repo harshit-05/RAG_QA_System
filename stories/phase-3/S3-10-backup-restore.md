@@ -255,8 +255,6 @@ original (`…7f20891e`), which is kept as the previous one.
   and raises. The store streams it through the REST client's own httpx client, key included.
 - **An empty folder stays** under the server's `snapshots/` for each generation snapshotted or
   restored. The files are gone, and nothing in the API removes the folder.
-- **Three refused snapshot listings in a row open the store's breaker,** so a recovery then stops
-  as "Qdrant unavailable" (exit 2), as for any other request. A single refusal costs a warning.
 - **`docker compose run --no-deps` still creates the stack's missing volumes,** empty. A host that
   runs the stack has them already.
 
@@ -273,3 +271,26 @@ original (`…7f20891e`), which is kept as the previous one.
 - **The suite refuses a `RAG_TEST_QDRANT_URL`** whose server requires a key or holds the `rag_qa`
   alias, beyond F-13's closed port.
 - **Model:** Opus 5.6.
+
+## First review (2026-12-29, Sonnet 5.6, on `830fbfd`)
+
+No defect in the restore order; the scope, the plan's four fixes and the deviations match the
+code. Eight findings, all fixed:
+
+| # | Finding | Fix |
+| --- | --- | --- |
+| 1 | after a restore run in Docker, the printed switch-back `curl` named `qdrant:6333`, which the host cannot resolve, and `-s` hid the failure | `curl -sS`, and the published `127.0.0.1:6333` for the stack's name |
+| 2 | the runbook copies Caddy's CA private key to `./caddy-data`, which git did not ignore | ignored, and in the hygiene test's pattern |
+| 3 | a switch that failed and could not be read back was reported as "Nothing was published" | its error is marked `outcome_unknown`; restore says so and prints how to look |
+| 4 | three 500s from a snapshot listing opened the breaker, which then refused the orphan's deletion, on every run | snapshot listing and deletion are retried outside the breaker, as the module docstring already said |
+| 5 | no test held the snapshot client's key or timeout, the prune failure, or `recover` stopping on an unreachable server | tests added |
+| 6 | a failed deletion of the upload's copy stopped a restore whose upload had succeeded | a warning |
+| 7 | an unreadable backups folder: a traceback from `restore`, "No backups" from `list` | both exit 2 with the reason |
+| 8 | a failed rename of the sidecar left a snapshot that is no backup | the snapshot is removed |
+
+Finding 4 replaces a line of "Discovered", which had accepted the breaker's behaviour.
+
+**After the fixes:** the suite 1917 passed, 28 skipped, 5 xfailed, 98%; the `qdrant_server`
+tests 21 passed on a throwaway, no snapshot file left; `ruff`, `mypy` and `rag-eval check`
+clean; 13 mutants of the fixes, all killed. The live drill was not run again: it ran before
+these fixes, which change the restore's error and cleanup paths, not its order.
