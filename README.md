@@ -624,7 +624,7 @@ What a host holds that a fresh clone does not, and what brings each back:
 | `corpus/` and `config*.yaml` | the source of truth: the index is built from them, `config.local.yaml` included, which git ignores | git, or a copy of the files | put them back, then `rag-ingest` |
 | `var/api-keys.json` | the API keys, as hashes only; without it every key must be made again | a copy | put it back; a running server sees it within 5 s |
 | `.env` | Qdrant's key, the API token, the fallback's key. These are secrets: keep the copy as you keep passwords | an encrypted copy | put it back, then `docker compose up -d` |
-| the `caddy-data` volume | Caddy's own CA, which your clients may trust, or its Let's Encrypt account and certificates | `docker compose cp caddy:/data ./caddy-data`: private keys, so keep it as `.env` (git ignores `caddy-data/`) | `docker compose cp ./caddy-data/. caddy:/data`, then `docker compose restart caddy` |
+| the `caddy-data` volume | Caddy's own CA, which your clients may trust, or its Let's Encrypt account and certificates | `mkdir -p caddy-data && docker compose cp caddy:/data/. ./caddy-data`: private keys, so keep it as `.env` (git ignores `caddy-data/`) | `docker compose cp ./caddy-data/. caddy:/data`, then `docker compose restart caddy` |
 | the index | it answers the questions; it can be rebuilt | `rag-backup create` | `rag-backup restore`, or `rag-ingest` |
 
 `rag-backup` covers the last row. The job records in `var/jobs.sqlite3` are a history, and not
@@ -642,6 +642,9 @@ uv run rag-ingest                 # then catch up with what changed in corpus/ s
 A backup is two files in `backups/rag_qa/` (`RAG_BACKUP_PATH` moves `backups/`): the snapshot,
 and a `.json` file with its sha256, the list of documents and Qdrant's version. Copy the two
 together. They hold your documents' text, so only your user can read them, and git ignores them.
+`--keep` counts and deletes only whole backups under the names `create` gave them, so a copy
+you rename stays. The folder is named after the collection, not the server: give a second
+Qdrant with the same collection name its own `RAG_BACKUP_PATH`.
 
 - **Creating one pauses nothing:** questions are answered throughout. It holds the lock
   `rag-ingest` holds, so an ingestion that starts in that second or two exits 2, and so does a
@@ -667,7 +670,9 @@ live index stays as it was.
   prints a `curl` that shows what `rag_qa` names. Run it before restoring again.
 - **Restoring over a bad ingest:** a restore keeps whatever was live as the previous version. If
   that was a bad ingest, the older good version is deleted, and the printed command points back
-  at the bad one. The backup is then your only good copy, so keep it.
+  at the bad one. The backup is then your only good copy, so keep it. A live version that
+  is half-written, or no longer holds as many chunks as it lists (something uploaded over it),
+  is deleted instead, and the good one before it is kept.
 - **A lost live collection** takes its alias with it, and the version before it survives. To serve
   that one, [point the alias at it](#pointing-the-alias-at-a-generation), with no backup needed.
   To get the lost one back, restore it.

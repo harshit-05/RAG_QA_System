@@ -23,7 +23,7 @@ one, which is only ever read:
 
 A crash before step 5 publishes nothing. :func:`recover`, run under the writer lock at the
 start of every ingestion and after every switch, keeps the alias's target and the newest
-generation older than it, for readers still on it, and deletes the rest.
+complete generation older than it, for readers still on it, and deletes the rest.
 
 **Readers bind to a generation**, never to the alias: :func:`retriever` searches the one
 its caller resolved, so a switch between the check and the search cannot mix two. The
@@ -958,13 +958,30 @@ def _switch(store: QdrantStore, generation: str) -> None:
     )
 
 
+def _usable(store: QdrantStore, generation: str) -> bool:
+    """Whether ``generation`` is there, complete, and holds the chunks its manifest lists.
+
+    The count is checked too because an upload onto the alias replaces a generation's points
+    and keeps its metadata, so it still reads as complete (checked on 1.19.2).
+    """
+    metadata = _metadata(store, generation)
+    if isinstance(metadata, _Gone):
+        return False
+    manifest = _complete(generation, metadata)
+    if not isinstance(manifest, Manifest):
+        return False
+    listed = sum(record.chunks for record in manifest.documents.values())
+    count = partial(store.client.count, generation, exact=True)
+    return _call(store, count, generation=generation).count == listed
+
+
 def recover(store: QdrantStore) -> list[str]:
     """Delete what earlier runs left among ``store``'s generations; return the names deleted.
 
-    - **The alias names a generation:** keep it and the newest generation older than it,
-      the previous one, which a reader may still be searching. Every other goes, newer ones
-      included: a generation newer than the live one is a run that stopped before its
-      switch, so it is incomplete by definition.
+    - **The alias names a generation:** keep it and the newest complete generation older than
+      it, the previous one, which a reader may still be searching (with none complete, the
+      newest older one). Every other goes, newer ones included: a generation newer than the
+      live one is a run that stopped before its switch, so it is incomplete by definition.
     - **The alias names anything else:** nothing here can be told live; touch nothing.
     - **No alias:** delete only the incomplete generations (design review 2). Qdrant deletes
       an alias with its target, so a lost live collection leaves no alias, and the
@@ -981,12 +998,13 @@ def recover(store: QdrantStore) -> list[str]:
             return []
         older = [name for name in generations if name < target]
         keep = {target, *older[-1:]}
+        if len(older) > 1:
+            # Not by name alone: a generation overwritten or half-written since it was
+            # published must not cost the good one before it its place.
+            usable = (name for name in reversed(older) if _usable(store, name))
+            keep = {target, next(usable, older[-1])}
     else:
-        keep = set()
-        for name in generations:
-            metadata = _metadata(store, name)
-            if not isinstance(metadata, _Gone) and isinstance(_complete(name, metadata), Manifest):
-                keep.add(name)
+        keep = {name for name in generations if _usable(store, name)}
     deleted = []
     for name in generations:
         if name not in keep:
@@ -1084,6 +1102,14 @@ def snapshot(store: QdrantStore, generation: str, dest: Path) -> str:
     Raises the store's errors, and ``OSError`` for ``dest``, which is then left incomplete.
     """
     theirs = _snapshot_names(store, generation)
+    if theirs:
+        logger.warning(
+            "Qdrant already holds %d snapshot(s) of %s, which stay: %s. A run that was killed "
+            "leaves one; if they are not yours, delete them in Qdrant",
+            len(theirs),
+            generation,
+            ", ".join(sorted(theirs)),
+        )
     with _snapshot_client(store) as client:
         try:
             with _translated(store, generation, retried=False):
@@ -1131,6 +1157,30 @@ def _download(client: QdrantClient, generation: str, name: str, dest: Path) -> s
     return digest.hexdigest()
 
 
+def _drop_upload(store: QdrantStore, name: str) -> None:
+    """Delete the file a failed upload left in the server's ``snapshots/<name>/``.
+
+    Qdrant moves an upload there before it recovers it, and keeps it when the recovery fails;
+    with no collection ``name``, it can neither list nor delete it (checked on 1.19.2). So an
+    empty collection of that name is made, emptied of its snapshots and dropped. Where
+    ``name`` exists already, :func:`recover` deletes both. A failure only warns.
+    """
+    try:
+        if name in _collections(store):
+            return
+        vectors = models.VectorParams(size=1, distance=models.Distance.COSINE)
+        _call(store, partial(store.client.create_collection, name, vectors_config=vectors))
+        _delete_snapshots(store, name)
+        _call(store, partial(store.client.delete_collection, name))
+    except StoreError as e:
+        logger.warning(
+            "The upload may have left a copy of the snapshot on Qdrant's volume, in "
+            "snapshots/%s/, which could not be deleted: %s",
+            name,
+            e,
+        )
+
+
 def restore(store: QdrantStore, path: Path, manifest: Manifest, *, sha256: str) -> Published:
     """Upload the snapshot at ``path`` as a new generation, and publish it with one alias switch.
 
@@ -1150,18 +1200,24 @@ def restore(store: QdrantStore, path: Path, manifest: Manifest, *, sha256: str) 
     if name in _collections(store) or name in {alias.alias_name for alias in aliases}:
         # An upload would replace that collection's data in place, through an alias too.
         raise StoreError(f"{name} exists already at {store.url}; nothing was uploaded")
-    with (
-        _snapshot_client(store) as client,
-        open(path, "rb") as file,
-        _translated(store, retried=False),
-    ):
-        client.http.snapshots_api.recover_from_uploaded_snapshot(
-            collection_name=name,
-            wait=True,
-            priority=models.SnapshotPriority.SNAPSHOT,
-            checksum=sha256,
-            snapshot=file,
-        )
+    try:
+        with (
+            _snapshot_client(store) as client,
+            open(path, "rb") as file,
+            _translated(store, retried=False),
+        ):
+            client.http.snapshots_api.recover_from_uploaded_snapshot(
+                collection_name=name,
+                wait=True,
+                priority=models.SnapshotPriority.SNAPSHOT,
+                checksum=sha256,
+                snapshot=file,
+            )
+    except StoreUnavailableError:
+        raise  # no answer: the server may still be working on the upload
+    except StoreError:
+        _drop_upload(store, name)
+        raise
     try:
         _delete_snapshots(store, name)  # the copy the upload left
     except StoreError as e:

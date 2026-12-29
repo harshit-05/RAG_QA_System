@@ -19,6 +19,10 @@ prerequisites").
   is a copy of `…7f20891e`, which is kept as the previous one until the next publish.
 - **Its first review** found no defect in the restore's order and eight smaller ones, all fixed
   (the story, "First review").
+- **Its second review** (2026-12-29) found five more, all fixed: among them, a restore over an
+  overwritten live generation deleted the good one before it, and a failed upload left a copy
+  on Qdrant's volume. `recover` now keeps the newest older generation that is complete and
+  holds its chunks (the story, "Second review").
 - **Found by its plan:** a restore that recovered only at its end would have deleted the real
   generation and kept the fake one, so it recovers first.
 

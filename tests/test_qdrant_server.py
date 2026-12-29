@@ -373,6 +373,33 @@ def test_the_server_refuses_a_file_that_is_not_the_checksum_s(
     assert generations_of(server, collection) == [live]
 
 
+def test_an_upload_that_cannot_be_recovered_leaves_no_file_on_the_server(
+    server: QdrantClient, collection: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = store_of(server, collection)
+    live = publish(store, **{"a.txt": 1})
+    _, source, _ = backed_up(store, tmp_path / "a.snapshot")
+    broken = (tmp_path / "a.snapshot").read_bytes()[:20_000]
+    (tmp_path / "a.snapshot").write_bytes(broken)
+    names: list[str] = []
+    real = vectorstore._drop_upload
+
+    def seen(store: QdrantStore, name: str) -> None:
+        names.append(name)
+        real(store, name)
+
+    monkeypatch.setattr(vectorstore, "_drop_upload", seen)
+    sha256 = hashlib.sha256(broken).hexdigest()
+    with pytest.raises(StoreError, match="500"):
+        vectorstore.restore(store, tmp_path / "a.snapshot", source, sha256=sha256)
+    assert generations_of(server, collection) == [live]
+    # Only a collection of its name can list what the upload left.
+    (name,) = names
+    server.create_collection(name, vectors_config={})
+    assert server.list_snapshots(name) == []
+    server.delete_collection(name)
+
+
 @pytest.mark.parametrize("wrong", ["the documents", "the generation"])
 def test_a_manifest_that_is_not_the_snapshot_s_publishes_nothing(
     server: QdrantClient, collection: str, tmp_path: Path, wrong: str

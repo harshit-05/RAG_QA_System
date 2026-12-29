@@ -294,3 +294,34 @@ Finding 4 replaces a line of "Discovered", which had accepted the breaker's beha
 tests 21 passed on a throwaway, no snapshot file left; `ruff`, `mypy` and `rag-eval check`
 clean; 13 mutants of the fixes, all killed. The live drill was not run again: it ran before
 these fixes, which change the restore's error and cleanup paths, not its order.
+
+## Second review (2026-12-29, Sonnet 5.6, on `f860d22`)
+
+The risky parts, on a throwaway Qdrant and compose projects of their own. Findings were reported
+from the code, then reproduced before fixing.
+
+| # | Finding | Reproduced | Fix |
+| --- | --- | --- | --- |
+| 1 | an upload that failed to recover left a full copy of the snapshot on Qdrant's volume, which the API could no longer list | two copies after two restores of a truncated file | an empty collection of that name lists it, deletes it and is dropped |
+| 2 | README's Caddy backup, run a second time, wrote into `caddy-data/data/` and left the first copy on top | yes, with `docker cp` | `cp caddy:/data/.` |
+| 3 | `--keep` counted any snapshot with a sidecar, so renamed or truncated copies took real backups' places | read from the code | only the tool's own names, of the sidecar's size, are counted or deleted |
+| 4 | SIGTERM skipped the cleanup, and the server's copy then looked like someone else's | exit 143, one file left | SIGTERM unwinds the command, and `create` warns about snapshots already there |
+| 5 | a restore over an unusable live generation kept it as "previous" and deleted the good one | yes | `recover` keeps the newest older generation that is complete and holds the chunks its manifest lists |
+
+An upload onto the alias replaces a generation's points and keeps its metadata, so finding 5
+needs the count: by its metadata the generation still reads as complete. An overwrite with the
+same number of chunks still goes unnoticed. `rag-ingest` uses the same rule.
+
+**Accepted, not fixed (6, a nit):** after a lost live collection, a restore killed between marking
+its generation complete and switching leaves a complete orphan, which the retry's next prune
+keeps in place of the older one. The window is two requests long.
+
+**Also run:** `kill -9` after the upload, before and after the metadata write and after the
+switch, each followed by a restore that exited 0 and left the live generation and one previous;
+the README's cron line, with and without the lock held, its systemd service, and its
+`docker compose run` line on an image built from the fixes; `docker stop` mid-download (exit 143,
+nothing left). Not run: questions through the API during a restore, which needs a model run.
+
+**After the fixes:** the suite 1921 passed, 29 skipped, 5 xfailed; the `qdrant_server` tests 22
+passed, 1 skipped; `ruff`, `mypy` and `rag-eval check` clean; 6 mutants, all killed. The live
+index was not touched.

@@ -1266,6 +1266,8 @@ def test_a_delete_whose_answer_was_lost_is_done_when_repeated() -> None:
     fake.collections = {live, older, oldest}
     fake.aliases = {COLLECTION: live}
     fake.script[f"DELETE /collections/{oldest}"] = [(SLOW,)]
+    for name in (older, oldest):  # neither reads as complete, so the newest of them stays
+        fake.script[f"GET /collections/{name}"] = [404]
     assert recover(fake_store(fake)) == [oldest]
     assert fake.sent(f"DELETE /collections/{oldest}") == 2  # the repeat found nothing: done
     assert fake.collections == {live, older}

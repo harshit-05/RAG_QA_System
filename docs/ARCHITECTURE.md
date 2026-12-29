@@ -2175,7 +2175,8 @@ switch, and the manifest travels in the collection's metadata.**
     its full count, and one recovery left exactly the live generation and the previous one.
   - **Recovery**, under the writer lock: delete every `<collection>--gen-*` collection that
     is neither the alias's target nor the newest older one. A crash before the switch leaves
-    a newer orphan, which goes.
+    a newer orphan, which goes. Since S3-10's second review the older one kept is the newest
+    that is complete and holds the chunks its manifest lists, when there is such a one.
   - **With no alias, recovery deletes only incomplete generations** (design review 2).
     Qdrant deletes an alias together with its target (checked), so losing the live
     collection, by hand or in S3-10's drill, leaves no alias at all. "Keep the target and the

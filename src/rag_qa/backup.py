@@ -10,6 +10,7 @@ nothing, with the generation it replaces kept as the previous one.
   version and the time. It then keeps the newest ``--keep`` backups. Both files are made under
   hidden names and only then renamed, the sidecar last, so a backup that has a sidecar is whole.
   Only their owner reads them: a snapshot holds the corpus's text.
+  Only backups it named itself, of the size their sidecar gives, are counted or deleted.
 - ``rag-backup list`` shows what is on disk, newest first. It asks Qdrant nothing.
 - ``rag-backup restore FILE`` publishes a backup.
 
@@ -38,13 +39,16 @@ import argparse
 import json
 import logging
 import os
+import re
 import shlex
+import signal
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FrameType
 from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
@@ -193,10 +197,26 @@ def _write_new(path: Path, text: str) -> None:
         os.fsync(out.fileno())
 
 
-def _prune(folder: Path, made: Path, keep: int) -> list[Path]:
-    """Delete all but the ``keep`` newest backups in ``folder``, never ``made``, the one this run
-    wrote; return the snapshots deleted. A file without a sidecar is not ours to delete."""
-    others = [backup.path for backup in find_backups(folder)[0] if backup.path != made]
+def _ours(backup: Backup, collection: str) -> bool:
+    """Whether ``backup`` is under the name ``create`` gave it, and whole. A renamed copy sorts
+    anywhere, and a truncated one is no backup to keep in place of another."""
+    name = rf"\d{{8}}T\d{{12}}Z-{re.escape(collection)}--gen-.+{re.escape(SNAPSHOT_SUFFIX)}"
+    try:
+        size = backup.path.stat().st_size
+    except OSError:
+        return False
+    return re.fullmatch(name, backup.path.name) is not None and size == backup.sidecar.size
+
+
+def _prune(folder: Path, collection: str, made: Path, keep: int) -> list[Path]:
+    """Delete all but the ``keep`` newest backups of ``collection`` in ``folder``, never
+    ``made``, the one this run wrote; return the snapshots deleted. Any other file is neither
+    counted nor deleted."""
+    others = [
+        backup.path
+        for backup in find_backups(folder)[0]
+        if backup.path != made and _ours(backup, collection)
+    ]
     gone = others[keep - 1 :]
     for path in gone:
         # The sidecar first: a crash between the two leaves a snapshot that is no backup,
@@ -268,7 +288,7 @@ def create(config: RagConfig, store: QdrantStore, *, keep: int = KEEP) -> tuple[
                 for left in partial:
                     left.unlink(missing_ok=True)
         with _failing(f"The backup {path} was made, but older ones may remain"):
-            gone = _prune(folder, path, keep)
+            gone = _prune(folder, store.collection, path, keep)
     return Backup(path, sidecar), gone
 
 
@@ -278,10 +298,12 @@ def create(config: RagConfig, store: QdrantStore, *, keep: int = KEEP) -> tuple[
 @dataclass(frozen=True)
 class Restored:
     """What :func:`restore_backup` published: its generation, and the one it replaced, which is
-    ``None`` when the alias named nothing."""
+    ``None`` when the alias named nothing. ``removed`` says that one could not be used, and
+    was deleted."""
 
     generation: str
     replaced: str | None
+    removed: bool = False
 
 
 def checked(config: RagConfig, store: QdrantStore, path: Path) -> tuple[Backup, Manifest]:
@@ -345,12 +367,13 @@ def restore_backup(config: RagConfig, store: QdrantStore, path: Path) -> Restore
             raise BackupFailedError(
                 f"{e.strerror or e}: {e.filename or 'a file'}. {unpublished}"
             ) from e
+        pruned: list[str] = []
         try:
-            recover(store)  # prune: the replaced generation stays, older ones go
+            pruned = recover(store)  # prune: the replaced generation stays, older ones go
         except StoreError as e:
             # Best effort, as in rag-ingest: the restored index is live, and the next run retries.
             logger.warning("Could not remove an old generation: %s", e)
-    return Restored(published.generation, replaced)
+    return Restored(published.generation, replaced, removed=replaced in pruned)
 
 
 def _curl(store: QdrantStore, path: str, *, post: bool = False) -> str:
@@ -487,6 +510,8 @@ def _restore(config: RagConfig, store: QdrantStore, path: Path, *, dry_run: bool
     print(f"Restored {path} as {done.generation}, now live in {store.where}.")
     if done.replaced is None:
         print("It replaced nothing: no index was live.")
+    elif done.removed:
+        print(f"It replaced {done.replaced}, which could not be used and was deleted.")
     else:
         print(
             f"It replaced {done.replaced}, which is kept until the next publish. To switch "
@@ -494,6 +519,21 @@ def _restore(config: RagConfig, store: QdrantStore, path: Path, *, dry_run: bool
         )
     print("Run rag-ingest to bring it up to date with the corpus.")
     return EXIT_OK
+
+
+def _terminated(signum: int, frame: FrameType | None) -> None:
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def _stopping_cleanly() -> Iterator[None]:
+    """Let SIGTERM, which ``systemctl stop``, a shutdown and ``docker stop`` send, unwind the
+    command, so that its ``finally`` blocks delete the server's copy of a snapshot."""
+    before = signal.signal(signal.SIGTERM, _terminated)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -511,9 +551,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "list":
                 return _list(config.paths.backups / store.collection)
             store.check()
-            if args.command == "create":
-                return _create(config, store, args.keep)
-            return _restore(config, store, args.file, dry_run=args.dry_run)
+            with _stopping_cleanly():
+                if args.command == "create":
+                    return _create(config, store, args.keep)
+                return _restore(config, store, args.file, dry_run=args.dry_run)
         finally:
             store.close()
     except (

@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import signal
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -155,7 +156,8 @@ def test_create_never_deletes_the_backup_it_just_made(
     assert host.run("create") == 0
     (ahead,) = host.snapshots
     for suffix in (".snapshot", ".json"):
-        ahead.with_suffix(suffix).rename(host.folder / f"29991231T235959999999Z-x{suffix}")
+        later = f"29991231T235959999999Z{ahead.stem[ahead.stem.index('-') :]}{suffix}"
+        ahead.with_suffix(suffix).rename(host.folder / later)
     assert host.run("create", "--keep", "1") == 0
     (kept,) = host.snapshots
     assert not kept.name.startswith("2999")
@@ -495,6 +497,57 @@ def test_a_failed_prune_after_the_switch_is_still_a_restore(
     assert host.run("restore", str(host.snapshots[0])) == 0
     assert calls[0] == before != calls[1]  # before the switch, then after it
     assert "Could not remove an old generation" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("broken", ["incomplete", "a chunk short"])
+def test_a_restore_over_an_unusable_live_generation_keeps_the_good_one(
+    host: Host, capsys: pytest.CaptureFixture[str], broken: str
+) -> None:
+    good = live_generation(host.client)
+    assert host.run("create") == 0
+    bad = host.ingest("new.txt", "Added.")
+    if broken == "incomplete":
+        host.client.update_collection(bad, metadata={vectorstore.COMPLETE_KEY: False})
+    else:  # an upload onto the alias: the points change, the metadata stays
+        (point, *_), _ = host.client.scroll(bad, limit=1)
+        host.client.delete(bad, points_selector=models.PointIdsList(points=[point.id]))
+    capsys.readouterr()
+    assert host.run("restore", str(host.snapshots[0])) == 0
+    kept, live = host.state()
+    assert kept == [good, live]
+    out = capsys.readouterr().out
+    assert f"It replaced {bad}, which could not be used and was deleted" in out
+    assert "curl" not in out
+
+
+def test_keep_counts_and_deletes_only_whole_backups_under_its_own_names(host: Host) -> None:
+    assert host.run("create") == 0
+    (first,) = host.snapshots
+    renamed = host.folder / "zz-before-upgrade.snapshot"
+    truncated = host.folder / first.name.replace(first.name[:4], "2999")
+    for copy in (renamed, truncated):
+        copy.write_bytes(first.read_bytes()[: None if copy == renamed else -1])
+        copy.with_suffix(".json").write_bytes(first.with_suffix(".json").read_bytes())
+    assert host.run("create", "--keep", "2") == 0
+    assert {renamed, truncated, first} < set(host.snapshots) and len(host.snapshots) == 4
+
+
+def test_sigterm_unwinds_the_command(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    cleaned = []
+
+    def terminated(store: QdrantStore, generation: str, dest: Path) -> str:
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            raise AssertionError("SIGTERM did not stop the command")
+        finally:
+            cleaned.append(generation)
+
+    before = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(backup, "snapshot", terminated)
+    with pytest.raises(SystemExit) as exc:
+        host.run("create")
+    assert exc.value.code == 128 + signal.SIGTERM and cleaned
+    assert list(host.folder.iterdir()) == [] and signal.getsignal(signal.SIGTERM) == before
 
 
 # ---- the lock ------------------------------------------------------------------------------
