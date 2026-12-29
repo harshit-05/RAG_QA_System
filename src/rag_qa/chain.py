@@ -50,10 +50,10 @@ from rag_qa.components import (
     build_reranker,
     build_sparse_encoder,
     build_store,
-    configured_sparse,
+    index_mismatch,
     service_of,
 )
-from rag_qa.manifest import Manifest, embedder_identity, same_sparse
+from rag_qa.manifest import Manifest
 from rag_qa.observability import metrics, tracing
 from rag_qa.resilience import CircuitBreaker
 from rag_qa.schema import RagConfig
@@ -96,9 +96,10 @@ def check_index(config: RagConfig, *, store: QdrantStore | None = None) -> tuple
     Raises :class:`NoIndexError` when there is no index, and :class:`IncompatibleIndexError`
     when there is one this config cannot use: something ``rag-ingest`` will not switch
     away from (:func:`rag_qa.vectorstore.in_the_way`), then the rule
-    :func:`rag_qa.vectorstore.live_index` shares with ``rag-ingest``, then the embedder's
-    identity. The dimension, the identity's backstop, needs the embedder, so
-    :func:`open_retrieval` checks it. Raises the store's errors when Qdrant cannot be used.
+    :func:`rag_qa.vectorstore.live_index` shares with ``rag-ingest``, then
+    :func:`rag_qa.components.index_mismatch`. The dimension, the identity's backstop, needs
+    the embedder, so :func:`open_retrieval` checks it. Raises the store's errors when Qdrant
+    cannot be used.
     """
     store = store if store is not None else build_store(config)
     blocked = in_the_way(store)
@@ -117,29 +118,11 @@ def check_index(config: RagConfig, *, store: QdrantStore | None = None) -> tuple
             f"cannot use the index in {store.where}: {found}. Re-run rag-ingest to rebuild it."
         )
     generation, manifest = found
-    ref = config.pipeline.ingestion.embedder
-    if manifest.embedder.identity != embedder_identity(config.component(ref).spec()):
-        then = f"{ref} as it was then" if manifest.embedder.ref == ref else manifest.embedder.ref
+    mismatch = index_mismatch(config, manifest)
+    if mismatch is not None:
         raise IncompatibleIndexError(
-            f"the index in {store.where} was built with a different embedder ({then}) than "
-            f"the config's ({ref}), and their vectors cannot be compared. Re-run rag-ingest "
-            f"--rebuild to rebuild it with {ref}."
+            f"the index in {store.where} {mismatch.problem}. Re-run {mismatch.rebuild}."
         )
-    if config.retriever(config.pipeline.query.retriever).is_hybrid:
-        # A hybrid retriever searches the index's sparse vectors with queries this config's
-        # encoder makes: they must be that encoder's (DEC-20). A dense one ignores them.
-        wanted = configured_sparse(config)
-        if not same_sparse(manifest.sparse, wanted):
-            had = (
-                "no sparse vectors"
-                if manifest.sparse is None
-                else f"sparse vectors from another encoder ({manifest.sparse.ref} as it was then)"
-            )
-            raise IncompatibleIndexError(
-                f"the index in {store.where} has {had}, but the config's retriever "
-                f"{config.pipeline.query.retriever} is hybrid and searches those of "
-                f"{config.pipeline.ingestion.sparse_encoder}. Re-run rag-ingest to rebuild it."
-            )
     return generation, manifest
 
 

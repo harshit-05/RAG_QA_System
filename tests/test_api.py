@@ -75,9 +75,7 @@ from rag_qa.components import build_store
 from rag_qa.config import load_config
 from rag_qa.ingest import (
     CorpusUnreadableError,
-    IngestionRunningError,
     IngestReport,
-    StateUnusableError,
     ingest,
 )
 from rag_qa.manifest import STORE, DocumentRecord, EmbedderRecord, Manifest, SplitterRecord
@@ -85,6 +83,7 @@ from rag_qa.resilience import PROBE_WAIT_S, BreakerOpenError, CircuitBreaker, ma
 from rag_qa.schema import RagConfig
 from rag_qa.settings import ENV_DATA_PATH, ServerSettings
 from rag_qa.vectorstore import StoreError, StoreUnavailableError
+from rag_qa.writer_lock import IngestionRunningError, StateUnusableError
 
 TOKEN = "s3cret"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -953,7 +952,7 @@ def test_a_real_job_over_an_unreadable_file_reports_it_without_a_host_path(
 @pytest.mark.parametrize(
     ("error", "exit_code"),
     [
-        (IngestionRunningError("another ingestion is running (index.lock is locked)"), 2),
+        (IngestionRunningError("another ingestion is running (ingest.lock is locked)"), 2),
         (StateUnusableError("cannot use {corpus}/../var/ingest.lock: permission denied"), 2),
         (FileNotFoundError("Corpus directory not found: {corpus} (set by paths.data)"), 2),
         (CorpusUnreadableError("Corpus directory not readable: {corpus} (Permission denied)"), 2),

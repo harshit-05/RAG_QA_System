@@ -41,7 +41,6 @@ from rag_qa.ingest import (
     EXIT_CANNOT_START,
     EXIT_OK,
     EXIT_RUN_FAILED,
-    LOCK_FILE,
     IngestReport,
     discover_files,
     ingest,
@@ -60,6 +59,7 @@ from rag_qa.schema import RagConfig
 from rag_qa.settings import ENV_DATA_PATH, ENV_STATE_PATH, ENV_VECTOR_STORE_PATH
 from rag_qa.sparse import SPARSE_VERSION, Bm25Encoder
 from rag_qa.vectorstore import StoreError, StoreUnavailableError
+from rag_qa.writer_lock import LOCK_FILE
 
 Edit = Callable[[dict[str, Any]], None]
 DOCUMENTS = {"README.md", "guide.pdf", "notes.txt", "sub/deeper/LOUD.TXT", "sub/report.docx"}
@@ -948,7 +948,7 @@ def test_a_second_ingestion_exits_2_while_another_process_holds_the_lock(
     finally:
         holder.kill()
         holder.wait()
-    assert "another ingestion is running" in capsys.readouterr().err
+    assert "another ingestion, backup or restore is running" in capsys.readouterr().err
     assert not published(scratch.client)  # it never started
 
 
@@ -1005,7 +1005,7 @@ def test_a_second_ingestion_exits_2_from_another_thread_of_the_same_process(
     finally:
         release.set()
         worker.join(30)
-    assert "another ingestion is running" in capsys.readouterr().err
+    assert "another ingestion, backup or restore is running" in capsys.readouterr().err
     (report,) = reports
     assert report.published is not None  # the first run was unaffected
 

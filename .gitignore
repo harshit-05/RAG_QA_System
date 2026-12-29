@@ -19,6 +19,10 @@ htmlcov/
 vectorstore/
 # paths.state: the writer lock, and later the job records (DEC-19, DEC-23)
 var/
+# paths.backups: rag-backup's snapshots of the index, which hold the corpus's text (DEC-25)
+backups/
+# the runbook's copy of Caddy's data: it holds the CA's private key
+caddy-data/
 # scratch copies; never a source of truth
 temp/
 # data files no configured loader can read; kept on disk, never tracked

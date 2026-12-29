@@ -33,8 +33,9 @@ reported, and none is indexed, so a file indexed earlier is removed as a deleted
 Tier 2's ``corpus`` fingerprint uses the same walk.
 
 **One writer per state folder.** A run holds an advisory ``flock(2)`` on ``ingest.lock`` in
-``paths.state`` from start to finish. A second run with the same folder, from the CLI or
-the API, exits 2: "another ingestion is running". The lock is a file and the index is a
+``paths.state`` from start to finish (:mod:`rag_qa.writer_lock`), as ``rag-backup`` does. A
+second writer with the same folder, from the CLI or the API, exits 2: "another ingestion,
+backup or restore is running". The lock is a file and the index is a
 Qdrant collection, so every writer of one alias must share the folder; a second checkout
 on the same host does not (STATUS.md caveat 36). Sharing it, they share one uid too: a
 folder or lock file another user created exits 2 as well, naming the file (S3-9, caveat 33).
@@ -69,20 +70,18 @@ a document or folder could not be read, or there was nothing to index — and al
 unexpected error, which exits 1 with a traceback (Python's own status for an unhandled
 exception), so 1 alone does not say whether an index was published; **2** the run could
 not start (configuration problem, a trace endpoint that is not an http(s) URL, another
-ingestion running, something in the alias's way, or a command-line usage error, as
-``argparse`` uses), or Qdrant could not be used, before the run or during it, which
-publishes nothing.
+ingestion, backup or restore running, something in the alias's way, or a command-line usage
+error, as ``argparse`` uses), or Qdrant could not be used, before the run or during it,
+which publishes nothing.
 """
 
 import argparse
-import fcntl
 import logging
 import os
 import re
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -134,9 +133,7 @@ from rag_qa.vectorstore import (
     recover,
     write_generation,
 )
-
-#: The writer lock's file, in ``paths.state``.
-LOCK_FILE = "ingest.lock"
+from rag_qa.writer_lock import IngestionRunningError, StateUnusableError, writer_lock
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -432,63 +429,10 @@ def describe_error(error: BaseException, config: RagConfig) -> str:
     return _ABSOLUTE_PATH.sub(lambda match: Path(match.group()).name or "/", text)
 
 
-class IngestionRunningError(Exception):
-    """Another ingestion on this host holds the writer lock (DEC-17, DEC-19)."""
-
-
-class StateUnusableError(Exception):
-    """``paths.state``, or the writer lock in it, is not this process's to use: another user's
-    files, as when the host's CLI and a container run under different uids (S3-9, caveat 33).
-    Nothing was read or written."""
-
-
 class IndexInTheWayError(Exception):
     """Something in Qdrant takes the alias's name: a real collection named like it, or an
     alias of something else. ``rag-ingest`` never switches away from it or deletes it
     (:func:`rag_qa.vectorstore.in_the_way`)."""
-
-
-@contextmanager
-def _writer_lock(state: Path) -> Iterator[None]:
-    """Hold the one-writer lock for the ``with`` body, or raise at once.
-
-    An advisory ``flock(2)`` on ``ingest.lock`` in ``paths.state``: one writer per folder,
-    whichever collection it writes (DEC-19). Compose bind-mounts the same folder, so the
-    host's CLI and a container's API share it (S3-9). It guards an alias only among the
-    writers that share the folder: another checkout, or a run with ``RAG_STATE_PATH``
-    elsewhere, takes a lock of its own, and its recovery can delete this run's new
-    generation, the alias with it once switched (S3-2's second review, caveat 36).
-
-    It is ``flock``, never ``fcntl.lockf``: a ``flock`` lock belongs to the open file, so a
-    second open in the same process (the API's ingest thread) is refused too, and closing
-    some other descriptor of the file never drops it. POSIX ``lockf`` locks belong to the
-    process, so they fail on both counts (verified in S2-6). Closing the file releases the
-    lock, and so does the process ending, however it ends.
-
-    The folder is created if missing. A folder or lock file this process may not write, which
-    another uid created, is :class:`StateUnusableError`, not a traceback (S3-9).
-    """
-    path = state / LOCK_FILE
-    with ExitStack() as stack:
-        # Only the folder and the open are judged here: a PermissionError from the run the
-        # lock guards is that run's own, and propagates as it is.
-        try:
-            state.mkdir(parents=True, exist_ok=True)
-            lock = stack.enter_context(open(path, "a"))  # "a": created if missing, not emptied
-        except PermissionError:
-            raise StateUnusableError(
-                f"cannot use {path}: permission denied. Every process that writes this index "
-                f"must run as the same user, since they share this folder; in the compose "
-                f'stack the app runs as RAG_UID:RAG_GID from .env (README, "Deployment").'
-            ) from None
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise IngestionRunningError(
-                f"another ingestion is running on this host ({path.name} is locked). "
-                f"Wait for it to finish, then run rag-ingest again."
-            ) from None
-        yield
 
 
 @dataclass(frozen=True)
@@ -1050,7 +994,7 @@ def _ingest(
             f"{store.where} {blocked}. rag-ingest never switches away from it or deletes "
             f"it: remove it in Qdrant yourself, or set RAG_QDRANT_COLLECTION to another name."
         )
-    with _writer_lock(config.paths.state):
+    with writer_lock(config.paths.state):
         if on_locked is not None:
             on_locked()
         leftovers = recover(store)
@@ -1083,8 +1027,8 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Exit status: 0 the index matches the corpus; 1 a document or folder could "
         "not be read (an update keeps their previous chunks), nothing was indexed, or an "
         "unexpected error (shown with a traceback); 2 could not start (configuration or "
-        "usage error, another ingestion is running, a state folder this user may not write, "
-        "or something in the alias's way), or "
+        "usage error, another ingestion, backup or restore is running, a state folder this "
+        "user may not write, or something in the alias's way), or "
         "Qdrant could not be used, which publishes nothing.",
     )
     parser.add_argument(

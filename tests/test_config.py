@@ -27,6 +27,7 @@ def test_real_config_loads_and_every_reference_resolves(monkeypatch: pytest.Monk
     assert isinstance(config, RagConfig)
     assert config.paths.data == REPO_ROOT / "corpus"
     assert config.paths.state == REPO_ROOT / "var"
+    assert config.paths.backups == REPO_ROOT / "backups"
     ingestion, query = config.pipeline.ingestion, config.pipeline.query
     for ref in (ingestion.splitter, ingestion.embedder, query.llm, config.pipeline.vector_store):
         assert config.component(ref).target
@@ -341,6 +342,15 @@ def test_absolute_env_override_is_accepted(
     target = (tmp_path / "machine-specific" / "var").resolve()
     monkeypatch.setenv(ENV_STATE_PATH, str(target))
     assert load_config(make_config()).paths.state == target
+
+
+def test_rag_backup_path_overrides_where_the_backups_go(
+    make_config: MakeConfig, elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_config()
+    assert load_config(path).paths.backups == (path.parent / "backups").resolve()
+    monkeypatch.setenv("RAG_BACKUP_PATH", "./copies")
+    assert load_config(path).paths.backups == (elsewhere / "copies").resolve()
 
 
 def test_a_state_path_is_resolved_through_links_as_data_is(

@@ -5,8 +5,30 @@
 
 ## Now
 
-**Next action: the F-02 fix's PR,** from `fix/s3-8-ingest-failed-alert`. It is built and verified
-(2026-12-24); the record is in S3-8's story ("After the merge"). Then S3-10.
+**Next action: S3-10's commits and its PR,** by the maintainer, from `feat/s3-10-backup-restore`.
+Then S3-11, the tier-2 sweep, which first needs the maintainer's hand labels ("Human
+prerequisites").
+
+**S3-10, backup and restore, is done** (2026-12-29, before its PR). Detail in the story.
+
+- **What it built:** `rag-backup create`, `list` and `restore`, and README's "Backup and restore", the
+  runbook, with a cron line and a systemd timer. No backup is scheduled on this host yet.
+- **The live drill passed:** the live index restored from its backup, lost, and restored again in
+  1.3 s. The contexts are IDENTICAL to S3-2's, and `rag-eval check` exits 0.
+- **The live generation has a new name,** `rag_qa--gen-20261229T090943252597Z-782721e8`. It
+  is a copy of `…7f20891e`, which is kept as the previous one until the next publish.
+- **Its first review** found no defect in the restore's order and eight smaller ones, all fixed
+  (the story, "First review").
+- **Its second review** (2026-12-29) found five more, all fixed: among them, a restore over an
+  overwritten live generation deleted the good one before it, and a failed upload left a copy
+  on Qdrant's volume. `recover` now keeps the newest older generation that is complete and
+  holds its chunks (the story, "Second review").
+- **Found by its plan:** a restore that recovered only at its end would have deleted the real
+  generation and kept the fake one, so it recovers first.
+
+**The F-02 fix is merged** (2026-12-24, 22:04 UTC, PR #30, merge commit `6dc162a`). CI is green on
+`main` after the merge, run 51675154374, and so is the weekly run of 2026-12-28, 52304993395. The
+record is in S3-8's story ("After the merge").
 
 - **What was wrong:** `RagIngestFailed` stayed silent for a job that a crash abandoned, since the
   next replica counts it before its first scrape and `increase` sees no rise.
@@ -44,15 +66,15 @@
 blocker. The maintainer decided its proposals for S3-9 on 2026-12-23 (the story). Its other findings
 are in the backlog.
 
-**The live alias was published over by a test config,** and points at the real generation again
-(`rag_qa--gen-20261019T153834837765Z-7f20891e`, 1,708 points; the maintainer, 2026-10-28).
+**The live alias was published over by a test config,** and was pointed back at the real
+generation (`rag_qa--gen-20261019T153834837765Z-7f20891e`, 1,708 points; the maintainer, 2026-10-28).
 
 - **What happened:** at 2026-10-26T19:45:33Z a run from this host published 7 fake points
   (`rag_qa--gen-20261026T194533071237Z-622b0e1b`), and its recovery deleted the oldest generation.
   Not the committed suite. Most likely, not proven, a hand-written probe in S3-8's second review
   (caveat 43).
-- **Left behind:** the fake generation, which the next `rag-ingest`'s recovery deletes. No older copy
-  of the real one is left.
+- **Nothing is left of it:** S3-10's drill deleted the fake generation (2026-12-29), and the real one
+  now has a copy and backups.
 
 **S3-8 is merged** (2026-10-27, PR #28, merge commit `4060839`, 09:15 UTC).
 
@@ -1620,6 +1642,7 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
     - Snapshot files outlive their collection, and cannot be listed or downloaded once it
       goes (404). Delete them before the collection.
     - Uploads land in `snapshots/tmp/` first: remove it, and every upload fails with a 500.
+    - **`rag-backup` handles the first two** (S3-10), so restore with it, not with curl.
 35. **Deleting the alias's target deletes the alias too** (design review 2). From S3-2, with
     no alias, recovery keeps every complete generation, so the previous one survives a lost
     live collection. `rag-query` names it, and README has the line that points the alias
@@ -1739,6 +1762,8 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
     - **Give every probe a store of its own:** `RAG_QDRANT_URL` naming a throwaway Qdrant, or
       `rag_qa.vectorstore.connect` patched to `QdrantClient(":memory:")`, as the suite's child
       processes do. Read `curl -s 127.0.0.1:6333/aliases` before and after.
+    - **Inside the suite,** since S3-10, every test's `RAG_QDRANT_URL` is a closed port, the server
+      tests' excepted. A probe outside it still has neither.
 
 ## GPU offload notes (nothing *requires* GPU; Colab/Kaggle available)
 
@@ -1874,8 +1899,8 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-7b](phase-3/S3-7b-traces-alerts.md) | Traces and alerts | NFR-10 (traces), DEC-22 (traces, alerts) | S3-7 | Done 2026-10-26 (PR #26, merged 2026-10-26; a fix after it, PR #27, merged 2026-10-26) |
 | [S3-8](phase-3/S3-8-api-hardening.md) | API keys, rate limits and a stateless query tier | NFR-5, DEC-23 | S3-7b | Done 2026-10-26 (PR #28, merged 2026-10-27 as `4060839`) |
 | [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Done 2026-12-23 (PR #29, merged 2026-12-23 as `48e85cd`) |
-| F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. It stayed silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Built and verified 2026-12-24 ([S3-8's story](phase-3/S3-8-api-hardening.md), "After the merge"); its PR is next |
-| [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Todo |
+| F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. It stayed silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Done 2026-12-24 (PR #30, merged 2026-12-24 as `6dc162a`; [S3-8's story](phase-3/S3-8-api-hardening.md), "After the merge") |
+| [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Done 2026-12-29, before its PR |
 | [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
 | [S3-11b](phase-3/S3-11b-tier2-commit.md) | Commit the tier-2 re-run: v1.0's configuration and floors | DEC-26 (the re-run), §9 LLM01, NFR-2 (numbers) | S3-11 | Todo |
 | [S3-12](phase-3/S3-12-phase-3-exit.md) | Phase 3 exit: end to end on the stack, the SRS amended, docs, 1.0.0 | — (exit); the SRS amend session | S3-1 … S3-11b, the F-02 fix | Todo |
@@ -1938,7 +1963,7 @@ S3-2's (design review 1).
 | DEC-22 | NFR-10: logs, traces, metrics, alerts | **Resolved 2026-10-14: structlog; OpenTelemetry spans we create ourselves; prometheus-client; burn-rate alerts; Jaeger** | No LangChain callback handlers: one that suspends reopens DEC-14's cancel window. Spans are never current across a `yield`, and end in a `finally`. Metrics on their own port. Alert rules tested by `promtool` in CI. NFR-1 by a 100k synthetic benchmark; NFR-3 reported by `rag-ingest`. **Design review 2 (2026-10-16):** it held. With the instrumentation off, excluded or full, a client dropped during 30 s of silence cancelled the stream within milliseconds, and every span ended. promtool runs from the Prometheus image, by digest. **Split in S3-7's plan (2026-10-23):** S3-7 builds the logs, the metrics, the token counts and the two benchmarks; S3-7b the traces, the alerts and the `deploy-config` job. The token counts join tier 2's answers file as fields left out while unset, so the committed run's identity, and `rag-eval check`, do not move. **As built in S3-7 (2026-10-25):** logs on stderr through one structlog formatter, JSON off a terminal (`RAG_LOG_FORMAT`), plain tracebacks in every format (rich's showed locals, the first review); 13 metrics on `RAG_API_METRICS_PORT`, an answer's times counted from its request's arrival (the second review) and its outcome once, at the slot's release; tokens from the last chunk's `usage_metadata`. NFR-1 held (p95 29.7 ms dense, 38.0 ms hybrid, 100k points, k=20); NFR-2a missed (2.09 s, then 2.02 s), its levers given to S3-11's stage 2; NFR-3 16.2 pages/s, 24.2 chunks/s, 2,695 points/s. **As built in S3-7b (2026-10-26):** traces over OTLP/HTTP from a provider of the commands' own, on only with `OTEL_EXPORTER_OTLP_ENDPOINT`, never in `rag-eval`; the contrib server span, FastAPI 0.143's own telemetry off; an exception scrubbed to its class at the exporter (the first review). Burn-rate alerts on availability and the three latencies; `RagBreakerOpen` only while the breaker keeps opening (the second review); `RagTargetMissing`, since DNS discovery drops exited replicas. DEC-14 held with tracing on. **Fixed after the merge (2026-10-26, PR #27):** an answer abandoned before its first token counts in the latency SLIs once it had waited past their objective (`rag_abandoned_seconds`), so a hung model whose users give up pages. ARCHITECTURE.md has the notes. S3-7, S3-7b. |
 | DEC-23 | The API beyond localhost (DEC-18's Phase 3 half) and NFR-5 | **Resolved 2026-10-14: named, scoped API keys (maintainer); token-bucket rate limits; a 64 KiB body limit; job records in SQLite; a stateless query tier; TLS at the proxy** | A keys file of sha256 hashes with scopes `query` and `ingest`, managed by `rag-keys`; `RAG_API_TOKEN` still works as one all-scope key. A job holds a lock of its own, so an unfinished row whose job lock is free reads as abandoned. Limits per replica, documented. **Design review 1:** the job's own lock replaces probing the writer lock, which could call a live job abandoned and make a starting writer exit 2; the health routes are exempt from rate limits; failed authentication is limited to 10 a minute per address. **Design review 2 (2026-10-16):** `X-Forwarded-For` is trusted from Caddy's own address only, since uvicorn trusts loopback by default; the rate tables are bounded; the keys file lives in `var/`, mounted as a folder, and fails closed; "no credential" means no key and no token; a streamed body over the limit raises `HTTPException(413)`; and the abandoned-job rule reads the row again after the probe. **As built (S3-8, 2026-10-26):** keys in `var/api-keys.json`, hashes only, looked at every 5 s; a broken file fails closed with 503, and readiness says why (maintainer, at the plan); `rag-keys`; three bucket tables; `forwarded_allow_ips` always passed; `BodyLimit` and a count of unexpected 500s, the SLI on `code=~"5.."`; job records in SQLite with a lock per job, an abandoned one counted once as failed; readiness probes cached for 5 s. Nothing hashed moved. ARCHITECTURE.md DEC-23 has the as-built note. S3-8. |
 | DEC-24 | Containers, compose, overlays and CI scanning | **Resolved 2026-10-14: one image (uv, CPU torch, models baked in, offline), one compose file with Caddy for TLS and balancing, `RAG_CONFIG_OVERLAY`, Trivy run as a binary pinned by sha256** | Not `aquasecurity/trivy-action` (tags hijacked, CVE-2026-33634). SIGTERM ends `rag-serve` with 143 under an init, and that stays. The audit policy: ignores only for advisories with no fix, each with a reason and a date; a weekly run; the `eval` extra audited. A ruleset makes every stage block a merge. **Design review 1:** the `eval` extra has four advisories, not one. The `langchain` bump moves into S3-9 (maintainer) and clears two; diskcache's and ragas's have no fix, and are the policy's first ignores. The repository is public, so rulesets are available. **Design review 2 (2026-10-16):** a signature would not have caught Trivy's pipeline-built v0.69.4, so every pin is verified once, by provenance pinned to its workflow and tag, its source commit on `main`, and an age rule. promtool runs from the image, by digest, and the weekly run scans the third-party images. Compose runs one uid, Qdrant's unprivileged image, and Caddy as the only trusted proxy; the disconnect through Caddy held. **One exception to the audit policy (maintainer, 2026-10-22):** five pypdf 6.19.0 advisories with fixed releases are ignored in `ci.yml`, each with its reason, until S3-11b bumps pypdf with `CHUNKING_VERSION` 2 inside its one re-run, and at the latest until 2027-01-20, when the Audit step fails on its own. The fixed releases change 7 of the 25 golden contexts (caveat 37). **Extended on 2026-10-23 (maintainer, S3-6's CI):** three more pypdf advisories, published on 2026-10-22, under the same reasons and the same end; eight ignores in all. **Extended on 2026-10-24 (maintainer, S3-7's CI):** three more pypdf advisories, published on 2026-10-23 and fixed by 6.21.2, under the same reasons and the same end; eleven ignores in all. **`deploy-config` (S3-7b, 2026-10-26):** `promtool check config`, `promtool test rules` and `amtool check-config`, from the pinned images; required by the ruleset from S3-7b's merge (maintainer, at its second review), so S3-9 adds the compose check to it and `container` to the ruleset. S3-9. |
-| DEC-25 | Backup and restore | **Resolved 2026-10-14: snapshots of immutable generations to a directory; a restore is a new generation and an alias switch** | Checksums verified both ways; a snapshot from another embedder is refused; RPO and RTO stated; tested against a real server in CI and by drills (maintainer's addition). **Design review 1:** a restore holds the writer lock from the upload to the end, or an ingest could delete its generation mid-restore; the sidecar keeps the whole manifest. **Design review 2 (2026-10-16):** the manifest survived a real round trip. Restore refuses a taken name, since an upload overwrites in place, and runs `check_index`'s whole rule. Snapshot files outlive their collections, so restore, `create` and `recover` delete them. The backup service mounts `./var`. S3-10. |
+| DEC-25 | Backup and restore | **Resolved 2026-10-14: snapshots of immutable generations to a directory; a restore is a new generation and an alias switch** | Checksums verified both ways; a snapshot from another embedder is refused; RPO and RTO stated; tested against a real server in CI and by drills (maintainer's addition). **Design review 1:** a restore holds the writer lock from the upload to the end, or an ingest could delete its generation mid-restore; the sidecar keeps the whole manifest. **Design review 2 (2026-10-16):** the manifest survived a real round trip. Restore refuses a taken name, since an upload overwrites in place, and runs `check_index`'s whole rule. Snapshot files outlive their collections, so restore, `create` and `recover` delete them. The backup service mounts `./var`. **S3-10's plan (2026-12-29):** restore recovers before it uploads, or a complete generation newer than the live one takes the previous one's place; every refusal comes before that; a server the snapshot does not suit, and an alias that is not ours, are refused; the compose `backup` profile and `create --every` are deferred, for cron or a systemd timer. S3-10. |
 | DEC-26 | Tier-2 re-runs in Phase 3 | **Resolved 2026-10-14: one, batching every lever; S3-11 measures them and S3-11b commits** | The judge (from the hand labels), the prompt fixes and LLM01's delimiting, the hybrid switch, `min_score`, the model (DEC-2), `check` recomputing aggregates, and a per-question context digest. Staged so the grid stays small: about 4–6 h of T4 time plus about 70 min here. **Design review 1:** split into S3-11 (the sweep) and S3-11b (the commit), as S2-5 and S2-5b were (maintainer); the `langchain` bump moved to S3-9; the answers file records Qdrant's version. **Design review 2 (2026-10-16):** a stage 0 measures the T4 against this CPU; stage 1's re-score is certain; every rule is a margin committed before the first run; Colab restores this host's index and runs Ollama only; about 5–9 h of T4 time, where this row first said 4–6; and about 5 labels outside the 20 after S3-11b. S3-11, S3-11b. |
 | DEC-27 | NFR-2: revise the SLO, serve from a GPU, or a hosted model | **Resolved 2026-10-14: revised** (maintainer) | (a) the `sources` event in under 2 s at p95 with the model idle; (b) the time to first token reported per class of hardware, this CPU's from the committed run and a T4's from S3-11. A GPU host later is a `base_url` edit. Resolves ADR-016 at the amend session, which S3-12 runs. **Design review 1:** (a) is measured as a p95 over the golden questions (S3-7, and S3-11b if hybrid retrieval is on). **S3-7 (2026-10-23):** missed, a p95 of 2.09 s, then 2.02 s, nearly all of it the rerank. **The maintainer (2026-10-25):** S3-11's stage 2 owns the rerank's levers; S3-11b times what ships, whatever retrieval it uses; the amend session sets (a) from that number only if it still misses. |
 | DEC-28 | `ruff format` | **Resolved 2026-10-14: format the code once and gate it** (maintainer) | 30 Python files, about 860 lines, in one commit of S3-1; Markdown excluded (ruff 0.16 would rewrite examples in two docs and two closed stories); then a CI gate and `.git-blame-ignore-revs`. **Delivered in S3-1 (2026-10-16):** the reformat is `01854a1`, 30 files and 868 lines, alone; the gate is the `check` job's Format step, after Lint. The exclude holds when ruff walks a folder, not for a Markdown file named on the command line (backlog line). |
@@ -2164,8 +2189,6 @@ diffed this backlog against `main`'s: no line was dropped.
   - **F-05, medium:** no story owns the backlog line on one failed answer paging a quiet host. The
     fast-burn rules need a minimum count before Alertmanager gets a real receiver.
   - **F-06, medium:** S3-12 is three stories in one.
-  - **F-09, low:** S3-10's Verification aims the server tests at port 6333, the live Qdrant.
-  - **F-13, low:** in the suite, only the `connect` patch stands between a store and the live index.
 
 ### Closed in Phase 3
 
@@ -2216,6 +2239,11 @@ diffed this backlog against `main`'s: no line was dropped.
   merge, which rode with it, opened one line: one failed answer pages a quiet host.
 - **F-02's fix (2026-12-24):** `RagIngestFailed` fires for a job that a crash abandoned, though the
   replica counts it before its first scrape. It opens nothing.
+- **S3-10 (2026-12-29, before its PR):**
+  - **What it closed:** SRS §11's backup and DR row; DEC-25; and the pre-v1.0 review's F-09 (the
+    server tests aimed at the live Qdrant) and F-13 (only the `connect` patch between a test and
+    the live index).
+  - **What it deferred:** `create --every` and the compose `backup` profile. It opens nothing.
 
 ### Closed in Phase 2
 

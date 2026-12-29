@@ -330,16 +330,18 @@ pipeline:
 
 # ----------------- 3. Paths -----------------
 # Relative to THIS FILE's directory, so a fresh clone works anywhere (NFR-11).
-# Override either with RAG_DATA_PATH / RAG_STATE_PATH; point at a different config
-# file with RAG_CONFIG.
+# Override each with RAG_DATA_PATH / RAG_STATE_PATH / RAG_BACKUP_PATH; point at a
+# different config file with RAG_CONFIG.
 #   data:  the corpus rag-ingest reads.
 #   state: what this host keeps beside the index, never the index itself: the writer
 #          lock (ingest.lock), so one ingestion runs at a time.
+#   backups: where rag-backup keeps the index's snapshots (README, "Backup and restore").
 # v0.3's vector_store key, and RAG_VECTOR_STORE_PATH, are refused: the index is in
 # Qdrant now (README, "Upgrading from v0.3").
 paths:
   data: corpus
   state: var
+  backups: backups
 
 # ----------------- 4. Evaluation -----------------
 # Read by rag-eval only: tier 2 of the quality bar (DEC-15, S2-5). rag-ingest, rag-query

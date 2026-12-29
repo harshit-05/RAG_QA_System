@@ -615,6 +615,142 @@ Recreating the app picks up an edit of `config.yaml`, but the models are elsewhe
       deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
   ```
 
+## Backup and restore
+
+What a host holds that a fresh clone does not, and what brings each back:
+
+| What | Why it matters | Back it up | Restore it |
+| --- | --- | --- | --- |
+| `corpus/` and `config*.yaml` | the source of truth: the index is built from them, `config.local.yaml` included, which git ignores | git, or a copy of the files | put them back, then `rag-ingest` |
+| `var/api-keys.json` | the API keys, as hashes only; without it every key must be made again | a copy | put it back; a running server sees it within 5 s |
+| `.env` | Qdrant's key, the API token, the fallback's key. These are secrets: keep the copy as you keep passwords | an encrypted copy | put it back, then `docker compose up -d` |
+| the `caddy-data` volume | Caddy's own CA, which your clients may trust, or its Let's Encrypt account and certificates | `mkdir -p caddy-data && docker compose cp caddy:/data/. ./caddy-data`: private keys, so keep it as `.env` (git ignores `caddy-data/`) | `docker compose cp ./caddy-data/. caddy:/data`, then `docker compose restart caddy` |
+| the index | it answers the questions; it can be rebuilt | `rag-backup create` | `rag-backup restore`, or `rag-ingest` |
+
+`rag-backup` covers the last row. The job records in `var/jobs.sqlite3` are a history, and not
+worth a backup.
+
+```bash
+set -a; . ./.env; set +a          # RAG_QDRANT_API_KEY, which the stack's Qdrant requires
+uv run rag-backup create          # snapshot the live index, then keep the newest 7 (--keep N)
+uv run rag-backup list            # what is on disk, newest first
+uv run rag-backup restore backups/rag_qa/<name>.snapshot --dry-run   # check it, change nothing
+uv run rag-backup restore backups/rag_qa/<name>.snapshot             # make it the live index
+uv run rag-ingest                 # then catch up with what changed in corpus/ since
+```
+
+A backup is two files in `backups/rag_qa/` (`RAG_BACKUP_PATH` moves `backups/`): the snapshot,
+and a `.json` file with its sha256, the list of documents and Qdrant's version. Copy the two
+together. They hold your documents' text, so only your user can read them, and git ignores them.
+`--keep` counts and deletes only whole backups under the names `create` gave them, so a copy
+you rename stays. The folder is named after the collection, not the server: give a second
+Qdrant with the same collection name its own `RAG_BACKUP_PATH`.
+
+- **Creating one pauses nothing:** questions are answered throughout. It holds the lock
+  `rag-ingest` holds, so an ingestion that starts in that second or two exits 2, and so does a
+  backup started during an ingestion.
+- **`rag-backup` exits** 0 when done, 1 when it failed after starting, and 2 when it could not
+  start, having changed nothing.
+
+### Restoring
+
+A restore uploads the backup as a new version of the index, then switches to it at once, so a
+running `rag-serve` moves to it at its next question. If anything fails before the switch, the
+live index stays as it was.
+
+- **It refuses, changing nothing,** a damaged file, a backup made with another embedder than the
+  config's, a Qdrant that cannot take it (Qdrant restores on the same minor version, at the same
+  patch or later, or on the next minor), and an alias that `rag-ingest` did not make. `--dry-run`
+  asks the same questions.
+- **To switch back,** run the command it prints. It points the alias at the version that was live
+  before. The next `rag-ingest` then deletes the restored one, which is newer. It needs
+  `RAG_QDRANT_API_KEY` in your shell; after a restore run with `docker compose run`, it names
+  `127.0.0.1:6333`, for the host.
+- **If the switch fails and Qdrant cannot be asked whether it happened,** the command says so and
+  prints a `curl` that shows what `rag_qa` names. Run it before restoring again.
+- **Restoring over a bad ingest:** a restore keeps whatever was live as the previous version. If
+  that was a bad ingest, the older good version is deleted, and the printed command points back
+  at the bad one. The backup is then your only good copy, so keep it. A live version that
+  is half-written, or no longer holds as many chunks as it lists (something uploaded over it),
+  is deleted instead, and the good one before it is kept.
+- **A lost live collection** takes its alias with it, and the version before it survives. To serve
+  that one, [point the alias at it](#pointing-the-alias-at-a-generation), with no backup needed.
+  To get the lost one back, restore it.
+- **Use `rag-backup restore`, never Qdrant's own upload endpoint:** an upload to a name that
+  exists, the alias `rag_qa` included, overwrites that collection's data in place. And never
+  delete `snapshots/tmp/` inside the Qdrant container: every upload would then fail.
+
+### Scheduling
+
+With cron, every night at 3, and once more after five minutes if an ingestion was running:
+
+```cron
+0 3 * * * cd /path/to/RAG_System && set -a && . ./.env && set +a && { ~/.local/bin/uv run --no-sync rag-backup create || { sleep 300; ~/.local/bin/uv run --no-sync rag-backup create; }; } >> var/backup.log 2>&1
+```
+
+Or with systemd, as two files in `~/.config/systemd/user/`:
+
+```ini
+# rag-backup.service
+[Unit]
+Description=Back up the RAG index
+StartLimitIntervalSec=1h
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+WorkingDirectory=/path/to/RAG_System
+EnvironmentFile=/path/to/RAG_System/.env
+ExecStart=%h/.local/bin/uv run --no-sync rag-backup create
+Restart=on-failure
+RestartSec=5min
+```
+
+```ini
+# rag-backup.timer
+[Unit]
+Description=Back up the RAG index every night
+
+[Timer]
+OnCalendar=*-*-* 03:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now rag-backup.timer
+loginctl enable-linger            # so that it runs while you are logged out
+```
+
+On a host with the [stack](#deployment) and no uv, run it in the app's image. Make `backups/`
+first, or Docker makes it as root and the backup cannot write there:
+
+```bash
+mkdir -p backups
+docker compose run --rm -T --no-deps --entrypoint rag-backup \
+  -v "$PWD/backups:/app/backups" app create
+```
+
+`restore` runs the same way, on `/app/backups/rag_qa/<name>.snapshot`.
+
+- **No alert fires when backups stop.** `rag-backup list` shows the newest: look at it after any
+  change to the schedule.
+- **Copy them off the host:** a disk that dies takes both the index and its backups. For example
+  `rclone copy backups/ remote:rag-backups`, or `aws s3 sync backups/ s3://bucket/rag-backups`,
+  after each run.
+
+### What is lost, and how long a restore takes
+
+- **What is lost (RPO):** for the index, whatever was ingested since the last backup, a day at
+  most with the schedule above, and `rag-ingest` adds it again from `corpus/`. For the corpus
+  itself, whatever your own copy of it lacks.
+- **How long it takes (RTO):** a few seconds from a backup on disk. For this repository's corpus,
+  1,708 chunks in a 10 MB backup, it took under 2 s on the reference laptop. Rebuilding with
+  `rag-ingest` instead took two and a half minutes there, and grows with the corpus
+  ([Ingestion](#ingestion)).
+
 ## Configuration
 
 All wiring lives in `config.yaml`, which has two halves. `components` is a library of
@@ -668,6 +804,7 @@ directory. Environment variables override them, and the store's settings:
 | `RAG_CONFIG_OVERLAY` | a YAML file merged over the config before it is checked ([below](#overlays)) |
 | `RAG_DATA_PATH` | the documents folder, default `corpus/` |
 | `RAG_STATE_PATH` | `paths.state`, default `var/`: the writer lock, never the index; every writer of one collection must share it |
+| `RAG_BACKUP_PATH` | `paths.backups`, default `backups/`: where `rag-backup` keeps its [backups](#backup-and-restore) |
 | `RAG_QDRANT_URL` | the Qdrant server, default `http://localhost:6333` |
 | `RAG_QDRANT_COLLECTION` | the index's name, default `rag_qa`; another name is a separate index (a scratch one, say) |
 | `RAG_QDRANT_API_KEY` | Qdrant's API key, when it has one; read from the environment only, never from a file |
@@ -765,8 +902,8 @@ points written per second ([Capacity planning](#capacity-planning)).
   `rag_qa` at it, in one atomic step. So a crash or an error never leaves a half-written
   index, and a question is answered from the old version or the new one, never a mix.
   The previous generation is kept for questions still using it; older ones are deleted.
-- One `rag-ingest` runs at a time per checkout. A second one exits 2 at once, saying
-  another is running; the lock is `var/ingest.lock`. Another checkout on the same machine
+- One `rag-ingest` or `rag-backup` runs at a time per checkout. A second one exits 2 at once,
+  saying another is running; the lock is `var/ingest.lock`. Another checkout on the same machine
   has a `var/` of its own, but the same Qdrant and the same `rag_qa` alias by default:
   give it a collection of its own, such as `RAG_QDRANT_COLLECTION=e2e`, or a run in each
   can delete the other's new generation.
@@ -1098,6 +1235,7 @@ compose.yaml       Qdrant, the vector store (`docker compose up -d qdrant`)
 corpus/            your documents; everything in here gets ingested
 var/               paths.state: the writer lock, the ingest jobs' database and the API keys
                    file (not tracked)
+backups/           paths.backups: rag-backup's snapshots of the index (not tracked)
 src/rag_qa/
   config.py        loads config.yaml and resolves its paths
   schema.py        what a valid config is; checked at load
@@ -1114,6 +1252,8 @@ src/rag_qa/
   vectorstore.py   the only module that talks to Qdrant: index versions, the alias
                    switch, recovery, exact search, and the fusion of hybrid search
   ingest.py        the rag-ingest command: updates the index with what changed
+  backup.py        the rag-backup command: snapshots of the index, and restoring one
+  writer_lock.py   the lock that lets one of those two write at a time
   chain.py         the retrieval and answer chain (LangChain LCEL)
   cli.py           the rag-query command
   answering.py     one answer as a stream of events, for the CLI, the API and evaluation
@@ -1149,7 +1289,9 @@ RAG_TEST_QDRANT_URL=http://127.0.0.1:16333 uv run pytest -m qdrant_server
 docker stop qdrant-test
 ```
 
-Each works under a random collection name of its own, and removes it afterwards. CI
+Each works under a random collection name of its own, and removes it afterwards. They upload
+and delete, so the run stops at once if the server requires a key or holds the alias `rag_qa`,
+as a real one does. Every other test finds a closed port where the index would be. CI
 (`.github/workflows/ci.yml`) runs on every pull request, every push to `main` and every
 release tag. Its `check` job runs these gates, and each one blocks:
 

@@ -73,8 +73,6 @@ from rag_qa.ingest import (
     EXIT_RUN_FAILED,
     CorpusUnreadableError,
     IndexInTheWayError,
-    IngestionRunningError,
-    StateUnusableError,
     describe_error,
     ingest,
     outcome,
@@ -83,6 +81,7 @@ from rag_qa.ingest import logger as ingest_logger
 from rag_qa.observability import logs, metrics, tracing
 from rag_qa.schema import RagConfig
 from rag_qa.vectorstore import StoreUnavailableError
+from rag_qa.writer_lock import IngestionRunningError, StateUnusableError
 
 logger = logging.getLogger(__name__)
 

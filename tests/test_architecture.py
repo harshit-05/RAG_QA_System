@@ -65,6 +65,20 @@ def test_ingest_never_loads_the_query_chain() -> None:
     assert sorted(m for m in loaded if m == "rag_qa.api" or m.startswith("rag_qa.api.")) == []
 
 
+def test_the_writer_lock_imports_the_standard_library_only() -> None:
+    # Shared by rag-ingest, the API's jobs and rag-backup (S3-10), so it brings in nothing.
+    assert sorted(
+        m for m in modules_loaded_by("rag_qa.writer_lock") if m.startswith("rag_qa.")
+    ) == ["rag_qa.writer_lock"]
+
+
+def test_rag_backup_loads_neither_the_query_chain_nor_ingestion_nor_the_api() -> None:
+    # ARCHITECTURE.md §3.2 (S3-10): what it shares with them lives in components and writer_lock.
+    loaded = modules_loaded_by("rag_qa.backup")
+    apart = ("rag_qa.chain", "rag_qa.ingest", "rag_qa.cli", "rag_qa.api")
+    assert sorted(m for m in loaded if m in apart or m.startswith("rag_qa.api.")) == []
+
+
 def test_rag_query_never_loads_the_api_and_does_load_readline() -> None:
     # §2.2: the CLI never imports the API package. The start-up check both use lives in
     # components for that reason (S2-8). readline is imported for its side effect alone:
@@ -140,7 +154,13 @@ def test_the_keys_load_no_web_framework_and_no_model_stack(module: str) -> None:
     )
 
 
-COMMANDS = ["rag_qa.cli", "rag_qa.ingest", "rag_qa.api.server", "rag_qa.evaluation.cli"]
+COMMANDS = [
+    "rag_qa.cli",
+    "rag_qa.ingest",
+    "rag_qa.api.server",
+    "rag_qa.evaluation.cli",
+    "rag_qa.backup",
+]
 
 
 @pytest.mark.parametrize("module", COMMANDS)

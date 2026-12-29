@@ -217,7 +217,10 @@ def test_llm_reachable_is_none_for_a_model_with_no_server() -> None:
 # --- the vector store (S3-2, DEC-19) ----------------------------------------------------------
 
 
-def test_the_store_is_built_from_pipeline_vector_store(make_config: MakeConfig) -> None:
+def test_the_store_is_built_from_pipeline_vector_store(
+    make_config: MakeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RAG_QDRANT_URL")  # the suite's closed port, which would override the url
     store = build_store(load_config(make_config()))
     assert isinstance(store, QdrantStore)
     assert (store.url, store.collection, store.timeout_s) == ("http://localhost:6333", "rag_qa", 10)

@@ -372,7 +372,8 @@ def test_a_job_is_queued_until_ingest_holds_the_writer_lock_then_running(
 def test_a_real_ingest_marks_its_job_running_inside_the_writer_lock(jobs_config: Any) -> None:
     # The real ingest() calls on_locked while it holds the writer lock (DEC-17), before it
     # changes anything.
-    from rag_qa.ingest import LOCK_FILE, ingest
+    from rag_qa.ingest import ingest
+    from rag_qa.writer_lock import LOCK_FILE
 
     seen: list[bool] = []
 

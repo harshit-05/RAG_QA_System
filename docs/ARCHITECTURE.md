@@ -2175,7 +2175,8 @@ switch, and the manifest travels in the collection's metadata.**
     its full count, and one recovery left exactly the live generation and the previous one.
   - **Recovery**, under the writer lock: delete every `<collection>--gen-*` collection that
     is neither the alias's target nor the newest older one. A crash before the switch leaves
-    a newer orphan, which goes.
+    a newer orphan, which goes. Since S3-10's second review the older one kept is the newest
+    that is complete and holds the chunks its manifest lists, when there is such a one.
   - **With no alias, recovery deletes only incomplete generations** (design review 2).
     Qdrant deletes an alias together with its target (checked), so losing the live
     collection, by hand or in S3-10's drill, leaves no alias at all. "Keep the target and the
@@ -2910,7 +2911,7 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1�
   - **Runtime:** any non-root uid, and a `HEALTHCHECK` on `/v1/health/live`. The image runs
     under whatever uid compose gives it: the models readable by all, nothing written outside
     `var/`.
-  - **One uid on both sides** (design review 2). Compose runs `app` and `backup` as
+  - **One uid on both sides** (design review 2). Compose runs `app` as
     `user: "${UID}:${GID}"`, both set in `.env`, since neither bash nor zsh exports them.
     Under any other uid (all three checked):
     - the host CLI could not open a lock file a container had created (`PermissionError`);
@@ -2938,7 +2939,7 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1�
     the app trusts for `X-Forwarded-For` (DEC-23), and the app publishes no port at all
     (design review 2).
   - **Profiles:** `observability` (Jaeger 2.22.0, Prometheus v3.15.0, Alertmanager v0.34.1)
-    and `backup` (DEC-25).
+    only. DEC-25's `backup` profile is deferred (S3-10).
   - **Memory:** about 7.5 GB with mistral loaded. The README says to unload the host's own
     Ollama model first (`ollama stop`), and the same holds the other way: a host `rag-query`
     talks to the host's Ollama, so the stack's model is stopped first.
@@ -3089,16 +3090,21 @@ generation and an alias switch** (SRS §11, backup and DR).
   3. verify the download against that checksum;
   4. delete the server's copy;
   5. keep the last 7.
-- **`rag-backup restore FILE`,** under the writer lock from the upload to the end, as
+- **`rag-backup restore FILE`,** under the writer lock from its first recovery to the end, as
   `create` and `rag-ingest` hold it (design review 1). The first draft took the lock only to
   switch, so an ingest starting mid-restore would delete the uploaded generation as a crash's
-  orphan, or publish over the restore.
+  orphan, or publish over the restore. Every refusal comes before that recovery, which
+  deletes, so a refused restore changes nothing (S3-10's plan).
   1. verify the checksum;
   2. refuse a snapshot the config cannot use, from its sidecar. Its whole manifest must load
      under the current model, and `check_index`'s rule must pass: the embedder's identity,
      and the sparse one with a hybrid retriever (design review 2; the first draft checked
-     only the embedder);
-  3. take the writer lock;
+     only the embedder). Refuse too a server the snapshot does not suit: Qdrant supports the
+     same minor version, at the same patch or a later one, and the next minor. And refuse an
+     alias that is not ours, as `rag-ingest` does (S3-10's plan);
+  3. take the writer lock, and recover. A complete generation newer than the live one would
+     otherwise count as "the previous one" after the switch, and the real previous one, live
+     until then, would be deleted (S3-10's plan, shown on a server);
   4. check that the new name is free, then upload the snapshot under it, through Qdrant's
      `snapshots/upload` endpoint, which `qdrant-client` exposes only through its generated
      HTTP API (`client.http.snapshots_api.recover_from_uploaded_snapshot`, checked).
@@ -3129,13 +3135,13 @@ generation and an alias switch** (SRS §11, backup and DR).
     fails with a 500.
   - Snapshot names have one-second resolution, so two creates in one second share a name;
     the writer lock keeps them apart.
-- **A stale backup raises no alert:** the backup service has no metrics listener. `rag-backup
+- **A stale backup raises no alert:** a scheduled run has no metrics listener. `rag-backup
   list` shows the newest, and the README says to check it after any change to the schedule.
-- **Schedule:** the compose `backup` profile runs `rag-backup create --every 24h`. It mounts
-  `./var` as well as `./backups`, under the app's uid: without `./var` it would not share the
-  writer lock (design review 2). Each run takes the lock for itself, and a run that finds an
-  ingest holding it tries again 5 minutes later. A cron or systemd-timer recipe covers a host
-  without compose.
+- **Schedule:** cron or a systemd timer, by the README's recipes, each trying again 5 minutes
+  later when an ingest holds the writer lock. A `docker compose run` line covers a host without
+  uv: the app's service brings `./var`, and so the lock, and its uid. The compose `backup`
+  profile and `create --every` are deferred (maintainer, 2026-12-29): the pre-v1.0 review
+  found a looping service that contends for the lock more than the job needs.
 - **Object storage:** snapshots land in a directory. Copying it off the host (rclone,
   `aws s3 sync`) is the operator's documented step.
 - **RPO and RTO.** The corpus, with git, is the source of truth, so the index can always be
@@ -3293,6 +3299,7 @@ src/rag_qa/
 ├── observability/   NEW  logs.py (structlog), metrics.py (Prometheus), genai.py (S3-7);
 │                         tracing.py (OpenTelemetry) (S3-7b)
 ├── backup.py        NEW  rag-backup (S3-10)
+├── writer_lock.py   NEW  the one-writer lock, out of ingest.py, which rag-backup shares (S3-10)
 ├── manifest.py      + version 2: chunk counts, the per-document splitter, the sparse record
 ├── chain.py         + check_index and open_retrieval over the store, the fallback llm, filters
 ├── answering.py     + spans, token usage, the fallback stream, sources, Done.model
@@ -3325,7 +3332,8 @@ Dependency direction extends ADR-009:
 - only `vectorstore` imports `qdrant_client`;
 - `sparse` and `resilience` load no LangChain;
 - `observability` loads no model stack, so any module may import it;
-- `backup → {vectorstore, manifest, config, settings}`, never `chain` or `api`;
+- `backup → {vectorstore, components, writer_lock, manifest, config, settings}`, never `ingest`,
+  `chain` or `api`;
 - `ingest` still never imports `chain`, `cli` or `api`.
 
 ### 3.3 Config shape changes
@@ -3388,8 +3396,8 @@ def open_generation(store, generation: str) -> OpenGeneration   # its point IDs,
 def write_generation(store, manifest, *, base, delete, add: Embedded) -> Published  # build, then switch
 def recover(store) -> list[str]
 def retriever(store, generation: str, embeddings, spec, *, sparse=None, k: int) -> BaseRetriever
-def snapshot(store, generation: str, dest: Path) -> BackupInfo                       # S3-10
-def restore(store, backup: Path, *, expect_embedder: str) -> Published             # S3-10
+def snapshot(store, generation: str, dest: Path) -> str                # its sha256; S3-10
+def restore(store, path: Path, manifest: Manifest, *, sha256: str) -> Published    # S3-10
 
 @dataclass(frozen=True)
 class Embedded:  # as in Phase 2, plus the sparse vectors

@@ -46,6 +46,7 @@ from rag_qa.registry import allowlist_hint, is_allowed, removed_prefix_hint
 PATH_DEFAULTS = {
     "data": "corpus",
     "state": "var",
+    "backups": "backups",
 }
 
 #: What a store's ``collection`` may be: the alias its generations are published under,
@@ -720,12 +721,14 @@ class Paths(_Strict):
     given. Absolute means symlinks resolved.
 
     ``state`` holds what the host keeps beside the index, never the index itself: the
-    writer lock (DEC-19), and S3-8's job records. ``vector_store``, v0.3's index folder, is
+    writer lock (DEC-19), and S3-8's job records. ``backups`` is where ``rag-backup`` keeps
+    its snapshots (DEC-25). ``vector_store``, v0.3's index folder, is
     refused with the migration: the index lives in Qdrant now.
     """
 
     data: Path = Path(PATH_DEFAULTS["data"])
     state: Path = Path(PATH_DEFAULTS["state"])
+    backups: Path = Path(PATH_DEFAULTS["backups"])
 
     @model_validator(mode="before")
     @classmethod

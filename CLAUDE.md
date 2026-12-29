@@ -94,7 +94,8 @@ prototype to production via a spec-driven story loop.
   own, `uv run --extra fallback pytest tests/test_fallback_openai.py` (S3-9).
 
 - Commands: `rag-ingest`, `rag-query`, `rag-serve` (the HTTP API), `rag-keys` (its API
-  keys, in `var/api-keys.json`, since S3-8) and `rag-eval`
+  keys, in `var/api-keys.json`, since S3-8), `rag-backup` (`create`, `list` and `restore`, in
+  the gitignored `backups/`, since S3-10; a restore switches the live index) and `rag-eval`
   (`retrieval` for tier 1; `generate`, `score` and `check` for tier 2). Servers and
   model runs go in the maintainer's foreground terminal, logged with `tee -i`: a
   plain `tee` dies with Ctrl-C and loses the shutdown lines. Since S3-7 every log goes to
@@ -129,7 +130,8 @@ prototype to production via a spec-driven story loop.
   sharing this `var/`: another checkout on this host (a fresh-clone e2e) gets
   `RAG_QDRANT_COLLECTION=<name>` of its own, or the two can delete each other's new
   generation (caveat 36). The unit suite needs no server; the server tests run against a
-  throwaway Qdrant, never the live one (README, "Development"; caveat 43):
+  throwaway Qdrant, never the live one (README, "Development"; caveat 43), and refuse a server
+  that requires a key or holds the `rag_qa` alias:
   `RAG_TEST_QDRANT_URL=http://127.0.0.1:16333 uv run pytest -m qdrant_server`. v0.3's
   `vectorstore/` folder is no longer read.
 
