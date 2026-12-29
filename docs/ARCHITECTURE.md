@@ -3037,7 +3037,8 @@ _As built in S3-8 (2026-10-26), from its approved plan (the story's "Plan", D1â€
     - `pip-audit --ignore-vuln ID` only for an advisory with no fixed release, with a
       reason and a date beside it in `ci.yml`, and a line in STATUS.md;
       _A second exception, 2026-12-23 (S3-9): transformers' GHSA-p9cj-vqc4-6qf6, in a server
-      command nothing here runs; pypdf's are nineteen by then._
+      command nothing here runs; pypdf's are nineteen by then. It ended with the bump to
+      transformers 5.25.1 (2026-12-30), which left the 25 golden contexts identical._
       _One exception, taken by the maintainer on 2026-10-22 (S3-5; STATUS.md caveat 37):_
       five pypdf 6.19.0 advisories with fixed releases are ignored, because those releases
       extract the corpus differently and change 7 of the 25 golden contexts. The bump rides

@@ -257,16 +257,15 @@ def test_every_trivy_ignore_states_its_reason_and_expires() -> None:
             assert entry.get("paths") or entry.get("purls"), entry["id"]
 
 
-def test_the_image_s_ignores_are_the_two_audit_exceptions_and_end_with_them() -> None:
-    # Caveat 37: pypdf's exception and transformers', in pip-audit's steps and Trivy's alike,
-    # ending on one date. Trivy names an advisory by its CVE and pip-audit's steps by its GHSA
-    # id, which the entry's comment gives: each must be in both steps, so neither drifts.
+def test_the_image_s_ignores_are_the_audit_exception_and_end_with_it() -> None:
+    # Caveat 37: pypdf's exception, in pip-audit's steps and Trivy's alike, ending on one date.
+    # Trivy names an advisory by its CVE and pip-audit's steps by its GHSA id, which the entry's
+    # comment gives: each must be in both steps, so neither drifts.
     (end,) = set(re.findall(r"> (\d{4}-\d{2}-\d{2}) \]\]; then", CI))
-    allowed = (["pkg:pypi/pypdf@6.19.0"], ["pkg:pypi/transformers@5.17.0"])
     text = (REPO_ROOT / ".trivyignore.yaml").read_text()
     advisories = dict(re.findall(r"id: (CVE-[\d-]+)  # (GHSA-[\w-]+)$", text, flags=re.MULTILINE))
     for entry in ignores(".trivyignore.yaml"):
-        assert entry["purls"] in allowed
+        assert entry["purls"] == ["pkg:pypi/pypdf@6.19.0"]
         assert str(entry["expired_at"]) == end
         assert code(CI).count(f"--ignore-vuln {advisories[entry['id']]}") == 2, entry["id"]
 
@@ -275,7 +274,7 @@ def test_the_eval_audit_carries_the_main_audit_s_ignores_and_three_of_its_own() 
     steps = {step.get("name"): step for step in yaml.safe_load(CI)["jobs"]["check"]["steps"]}
     main = set(re.findall(r"--ignore-vuln (\S+)", steps["Audit"]["run"]))
     extra = set(re.findall(r"--ignore-vuln (\S+)", steps["Audit the eval extra"]["run"]))
-    assert len(main) == 24  # pypdf's nineteen, transformers' one and orjson's four
+    assert len(main) == 23  # pypdf's nineteen and orjson's four
     # diskcache's, ragas's and pillow's, with no fixed release (DEC-24).
     assert extra - main == {"PYSEC-2026-2447", "PYSEC-2026-3046", "GHSA-rr9w-vmjp-9cg9"}
     assert main <= extra
@@ -288,6 +287,7 @@ def test_the_image_installs_cpu_torch_runs_offline_and_as_no_root() -> None:
     assert "--no-default-groups" not in dockerfile and "pip install" not in dockerfile
     assert "endswith('+cpu')" in dockerfile  # the build's own check
     assert "HF_HUB_OFFLINE=1" in dockerfile and "HF_HUB_DISABLE_PROGRESS_BARS=1" in dockerfile
+    assert "HF_HUB_VERBOSITY=error" in dockerfile  # its own handler prints plain text
     (user,) = re.findall(r"^USER (\S+)$", dockerfile, flags=re.MULTILINE)
     assert not user.startswith(("0", "root"))
     assert "/v1/health/live" in dockerfile.split("HEALTHCHECK", 1)[1]

@@ -93,11 +93,3 @@ vulnerabilities:
       Memory for a large character map (extract_text), through a hostile PDF in corpus/ only.
       Caveat 37: the bump changes the chunks, and rides S3-11b's re-run.
     expired_at: 2027-01-20
-  - id: CVE-2026-145808  # GHSA-p9cj-vqc4-6qf6
-    purls:
-      - pkg:pypi/transformers@5.17.0
-    statement: >-
-      Not reachable: `transformers serve` lets a client load any model, and the image runs
-      rag-serve alone, which calls the library in process, offline. The fixed 5.25.0 also moves
-      huggingface-hub to 2.x, langchain-core and sentence-transformers: a story of its own.
-    expired_at: 2027-01-20
