@@ -161,13 +161,7 @@ jobs:
       # Trivy's ignores), whichever comes first: after that date this step fails until the
       # date check and the nineteen ignores are removed.
       #
-      # A second exception, taken by the maintainer on 2026-12-23 with the same end:
-      #   GHSA-p9cj-vqc4-6qf6  transformers 5.17.0: `transformers serve` lets a client load any
-      #                        model. Nothing here runs that command; the library is called
-      #                        in process. The fix (5.25.0) also moves huggingface-hub to 2.x,
-      #                        langchain-core and sentence-transformers, which the embeddings
-      #                        rest on, so it is a story of its own (STATUS.md's backlog).
-      # And one the policy allows, orjson 3.12.0, with no fixed release (3.13.0 has them too):
+      # One more the policy allows, orjson 3.12.0, with no fixed release (3.13.0 has them too):
       #   PYSEC-2026-4403 to PYSEC-2026-4406  memory errors and key collisions in orjson. Only
       #                        langsmith uses it here, to send traces to LangSmith, which
       #                        nothing turns on. Newer langsmith releases replace orjson.
@@ -175,7 +169,7 @@ jobs:
         run: |
           set -o pipefail
           if [[ "$(date -u +%F)" > 2027-01-20 ]]; then
-            echo "The audit's pypdf and transformers exceptions expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
+            echo "The audit's pypdf exception expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
             exit 1
           fi
           uv pip freeze --exclude-editable | sed 's/^\(torch==.*\)+cpu$/\1/' > "$RUNNER_TEMP/audit.txt"
@@ -192,8 +186,7 @@ jobs:
             --ignore-vuln GHSA-4vqv-7265-gm2w --ignore-vuln GHSA-62m5-6wh8-28x7 \
             --ignore-vuln GHSA-x3rh-gjgm-fmqc --ignore-vuln GHSA-vxwm-8m4v-3m2w \
             --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 \
-            --ignore-vuln GHSA-p9cj-vqc4-6qf6
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 
       # The eval extra (DEC-24, S3-9): what a scoring machine installs for tier 2, ragas and what
       # it brings, which the step above never sees. Audited from the lock with no install, as
@@ -211,7 +204,7 @@ jobs:
         run: |
           set -o pipefail
           if [[ "$(date -u +%F)" > 2027-01-20 ]]; then
-            echo "The audit's pypdf and transformers exceptions expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
+            echo "The audit's pypdf exception expired on 2027-01-20 (STATUS.md, caveat 37)" >&2
             exit 1
           fi
           uv export --no-dev --extra eval --no-emit-project --no-hashes --frozen \
@@ -232,8 +225,7 @@ jobs:
             --ignore-vuln GHSA-4vqv-7265-gm2w --ignore-vuln GHSA-62m5-6wh8-28x7 \
             --ignore-vuln GHSA-x3rh-gjgm-fmqc --ignore-vuln GHSA-vxwm-8m4v-3m2w \
             --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 \
-            --ignore-vuln GHSA-p9cj-vqc4-6qf6
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 
       # Tier 2 of the quality bar (DEC-15, S2-5b): the committed run in eval/runs/ against
       # eval/thresholds.yaml and this checkout. It needs no models, no Ollama and no eval
@@ -443,7 +435,8 @@ jobs:
 
       # Liveness answers 200 and Docker's health check reads healthy. Every log line is JSON:
       # stderr is no terminal, and the model loader's progress bar would print between the
-      # lines (HF_HUB_DISABLE_PROGRESS_BARS), and so would qdrant-client's warning about a key
+      # lines (HF_HUB_DISABLE_PROGRESS_BARS), so would the Hub's offline warnings
+      # (HF_HUB_VERBOSITY), and so would qdrant-client's warning about a key
       # over HTTP, which is why this keyless Qdrant is sent one. A SIGTERM under the init ends it with 143.
       - name: Smoke run
         run: |

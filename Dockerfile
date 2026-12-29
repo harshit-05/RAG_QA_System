@@ -76,7 +76,8 @@ WORKDIR /app
 # HF_HUB_OFFLINE: the models are here, and nothing is fetched. HF_HUB_DISABLE_PROGRESS_BARS:
 # a container's stderr is no terminal, so the logs are JSON lines, and the loader's progress
 # bar would print between them; huggingface_hub reads it at import, so it is set here, not in
-# code (S3-7's first review). Python writes no bytecode: it was compiled at build.
+# code (S3-7's first review). HF_HUB_VERBOSITY, for the same reason: offline, huggingface_hub 2.x
+# warns about each cached model through a handler of its own. Python writes no bytecode: it was compiled at build.
 # SSL_CERT_FILE: the system CA store, which the base lacks. openai, the hosted fallback's client,
 # trusts only the system's (httpx2, through truststore), so without it every call to the
 # provider fails verification. httpx and requests read certifi itself, the same bundle.
@@ -84,6 +85,7 @@ ENV PATH=/app/.venv/bin:$PATH \
     HF_HOME=/opt/hf \
     HF_HUB_OFFLINE=1 \
     HF_HUB_DISABLE_PROGRESS_BARS=1 \
+    HF_HUB_VERBOSITY=error \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     SSL_CERT_FILE=/app/.venv/lib/python3.12/site-packages/certifi/cacert.pem
