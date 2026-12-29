@@ -478,7 +478,8 @@ jobs:
           docker inspect -f 'health: {{.State.Health.Status}}' smoke
           test "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy
           docker logs smoke > "$RUNNER_TEMP/smoke.log" 2>&1
-          jq -e -R 'fromjson? // error("not a JSON line: \(.)")' "$RUNNER_TEMP/smoke.log" > /dev/null
+          # One program over every line: run line by line, jq exits with its last line's status.
+          jq -n -R '[inputs | . as $line | (fromjson? // null) | if type == "object" then . else error("not a JSON line: \($line)") end] | length' "$RUNNER_TEMP/smoke.log"
           docker stop smoke
           docker inspect -f 'exit: {{.State.ExitCode}}' smoke
           test "$(docker inspect -f '{{.State.ExitCode}}' smoke)" = 143
