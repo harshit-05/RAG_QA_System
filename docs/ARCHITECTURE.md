@@ -3249,6 +3249,14 @@ hashed input, and S3-11b commits them.**
   pages do not support) and `notes`.
 - **Upgrading Ollama** past 0.22.1 is out of scope, unless a candidate model needs it. It
   would then ride the same re-run, since the digests change.
+- **_As planned in S3-11_ (2026-12-30).** Its story's "The rules" holds the rules as fixed, and it
+  wins where the two differ:
+  - the soft hyphens in the PDF chunks are decided in stage 2, not in S3-11b, so the sweep runs on
+    the chunks that ship;
+  - pypdf goes to 7.4.2;
+  - stage 2 takes the smallest rerank change that meets NFR-2 (a), not the fastest;
+  - stage 3 has a fallback arm with LLM01's delimiting alone;
+  - stage 4 has one candidate, `qwen2.5:7b` (maintainer).
 
 **DEC-27 — NFR-2 is revised rather than bought** (maintainer). This resolves ADR-016.
 

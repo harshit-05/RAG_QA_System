@@ -1354,11 +1354,11 @@ The final story of each phase performs the tag + version bump at close-out.
   scoring, against 13–18 h on this CPU at 2 threads. The notebook's cells are in S2-5b's
   story file.
 
-- [ ] **Phase 3 (S3-11): the hand labels.** Faithfulness for the 20 answerable answers in
+- [ ] **Phase 3 (S3-11): the hand labels, by 8 January 2027.** Faithfulness for the 20 answerable answers in
       `eval/runs/answers-latest.json`, as `eval/hand_labels.jsonl` (DEC-26). One to two
       hours of reading; it decides whether the judge stays.
-- [ ] **Phase 3 (S3-11): the DEC-2 candidates.** `ollama pull qwen2:7b` (4.4 GB) if it is to
-      be swept, and the name of a current model, if one should be.
+- [x] **Phase 3 (S3-11): the DEC-2 candidates.** Named 2026-12-30: `qwen2.5:7b` alone, against
+      mistral. It is pulled on Colab, and here only if it wins.
 - [x] **Phase 3 (S3-6): a hosted provider and its key,** for the fallback's one real check.
       Done 2026-10-22: **Groq**, at `https://api.groq.com/openai/v1`, model
       `openai/gpt-oss-120b`. The key is set in the maintainer's shell only, never in a file.
@@ -1697,11 +1697,12 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
       and aiohttp were.
     - **The fourth, on 2026-12-23, in S3-9's PR:** eight more, published on 2026-10-30 and
       2026-12-22 (fixed in 6.21.3, 6.21.4 and 7.2.0), so nineteen in all. Two are unreachable
-      (cloning, strict mode); six need a hostile PDF in `corpus/`. **S3-11b must now bump to 7.2.0 or
-      later,** a major release, where 6.21.2 was measured.
+      (cloning, strict mode); six need a hostile PDF in `corpus/`. **S3-11b bumps to 7.4.2**
+      (S3-11's plan, 2026-12-30), a major release past the measured 6.21.2: 7.3.1 to 7.4.2 list
+      security fixes that 7.2.0 lacks. S3-11's stage 2 measures it.
     - **transformers has an exception too** (maintainer, 2026-12-23), with the same end:
-      GHSA-p9cj-vqc4-6qf6, in `transformers serve`, which nothing here runs. The fix is 5.25.0
-      (the backlog's line). orjson's four advisories have no fixed release.
+      GHSA-p9cj-vqc4-6qf6, in `transformers serve`, which nothing here runs. The fix is 5.25.0,
+      and a pull request of its own carries it before S3-11's stage 2 (the backlog's line). orjson's four advisories have no fixed release.
     - filelock and OpenTelemetry had fixed releases, and were bumped.
 38. **The hosted fallback's client is not like Ollama's** (S3-6).
     - **langchain-openai 1.6.2 shares one async HTTP client between instances,** cached per
@@ -1907,7 +1908,7 @@ fresh clone. Exit ⇒ tag `v1.0`, version 1.0.0. Design: ARCHITECTURE.md §3.1�
 | [S3-9](phase-3/S3-9-containers.md) | Containers, compose, TLS and CI scanning | §11 (CI, containers, config), §8.3, §9 LLM05, DEC-24 | S3-8 | Done 2026-12-23 (PR #29, merged 2026-12-23 as `48e85cd`) |
 | F-02 fix, **required for v1.0** (branch `fix/s3-8-ingest-failed-alert`) | `RagIngestFailed` fires for a job that a crash abandoned, when the replica is recreated. It stayed silent: the new series starts at 1, and `increase` sees no rise | NFR-10 (alerting); the pre-v1.0 review's F-02 | S3-9 | Done 2026-12-24 (PR #30, merged 2026-12-24 as `6dc162a`; [S3-8's story](phase-3/S3-8-api-hardening.md), "After the merge") |
 | [S3-10](phase-3/S3-10-backup-restore.md) | Backup and restore | §11 (backup and DR), DEC-25 | S3-9 | Done 2026-12-29 (PR #31, merged 2026-12-29 as `90e31e9`) |
-| [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | Todo |
+| [S3-11](phase-3/S3-11-tier2-sweep.md) | The tier-2 sweep: measure every lever on a T4 | DEC-2, DEC-26 (the sweep), NFR-2 (a)'s levers | S3-5, S3-10 | In progress |
 | [S3-11b](phase-3/S3-11b-tier2-commit.md) | Commit the tier-2 re-run: v1.0's configuration and floors | DEC-26 (the re-run), §9 LLM01, NFR-2 (numbers) | S3-11 | Todo |
 | [S3-12](phase-3/S3-12-phase-3-exit.md) | Phase 3 exit: end to end on the stack, the SRS amended, docs, 1.0.0 | — (exit); the SRS amend session | S3-1 … S3-11b, the F-02 fix | Todo |
 
@@ -2014,20 +2015,18 @@ diffed this backlog against `main`'s: no line was dropped.
 
 ### Opened in Phase 3 stories
 
-- **S3-11b — bump pypdf to 7.2.0 or later (2026-12-23; 6.21.2 before), with `CHUNKING_VERSION` 2,
-  and end the audit
-  exception** (found in S3-5's CI, extended in S3-6's and S3-7's, caveat 37). The re-run rebuilds every
-  index anyway; then remove both Audit steps' date checks and pypdf's nineteen `--ignore-vuln`, and
-  record tier 1 before
-  and after. S3-5 measured 6.21.2: 0.950 / 0.771 / 0.842, against 0.950 / 0.796 / 0.858 now.
-  Decide the soft hyphens below in the same change, since both alter the chunks.
+- **S3-11 (measured) and S3-11b (committed) — bump pypdf to 7.4.2 (2026-12-30; 7.2.0 or later
+  before), with `CHUNKING_VERSION` 2, and end the audit exception** (found in S3-5's CI, extended in
+  S3-6's, S3-7's and S3-9's, caveat 37). The re-run rebuilds every index anyway; then remove both
+  Audit steps' date checks and pypdf's nineteen `--ignore-vuln`. S3-5 measured 6.21.2: 0.950 /
+  0.771 / 0.842, against 0.950 / 0.796 / 0.858 now. S3-11's stage 2 records 7.4.2's.
 
-- **S3-11b — PDF soft hyphens stay in the chunk text** (found in S3-5). The CADE proceedings
+- **S3-11 (decided) and S3-11b (committed) — PDF soft hyphens stay in the chunk text** (found in S3-5). The CADE proceedings
   carry 823 U+00AD at line-break hyphenations, so the embedder and the model read
   "con\u00ad\nstruction" as two pieces. S3-5's BM25 tokenizer joins them; the chunks do not.
   Joining them in the PDF loader changes the chunks: a `CHUNKING_VERSION` bump, a full
-  re-embed and a tier-2 re-run, which only S3-11b's batched re-run can absorb. Weigh it there
-  with tier 1 before and after; otherwise it stays.
+  re-embed and a tier-2 re-run, which only S3-11b's batched re-run can absorb. S3-11's stage 2
+  decides it by tier 1 (moved there 2026-12-30), so the sweep runs on the chunks that ship.
 
 - **Closed by S3-9 (2026-12-23): every job is pinned to `ubuntu-26.04` — `ubuntu-latest` becomes
   Ubuntu 26 from 2026-10-19** (found in S3-2's CI run
@@ -2179,7 +2178,9 @@ diffed this backlog against `main`'s: no line was dropped.
   - **transformers 5.25 or later.** It also moves huggingface-hub to 2.x, langchain-core to 1.9,
     langsmith (whose newer releases replace orjson with `meteorjson`, clearing orjson's four
     ignores in the main environment), sentence-transformers and tokenizers. The embeddings rest on
-    it: prove the contexts IDENTICAL.
+    it: prove the contexts IDENTICAL. **Owned by a pull request of its own** (maintainer,
+    2026-12-30), `chore/s3-9-transformers-bump`, before S3-11's stage 2: 5.25.1, with langchain-core
+    held at 1.6.6, so langsmith and orjson stay.
   - **Qdrant 1.20.** The live index's server: the upgrade path, the server tests, and a snapshot
     first (S3-10).
   - **Ollama,** 0.22.1 to 0.40.x, on the host and in the stack together. It can change the
@@ -2650,8 +2651,8 @@ diffed this backlog against `main`'s: no line was dropped.
   and a durable job queue.
 - **S3-8 (keys, scopes, rate limits) and S3-9 (TLS at Caddy) — API deployment hardening:** rate limiting, TLS and multi-user auth.
   DEC-18 is localhost-first, with an optional bearer token.
-- **S3-11, the tier-2 sweep (DEC-26) — the DEC-2 revisit.** Run mistral vs phi3 (and `qwen2:7b`, if pulled)
-  through the tier-2 harness. It is hours-scale, so it is a Colab/Kaggle sweep. Its
+- **S3-11, the tier-2 sweep (DEC-26) — the DEC-2 revisit.** Run mistral vs `qwen2.5:7b` (maintainer,
+  2026-12-30; phi3 and `qwen2:7b` before) through the tier-2 harness. It is hours-scale, so it is a Colab/Kaggle sweep. Its
   result feeds the Phase 3 serving decision, and the tier-2 follow-ups above ride the
   same re-run.
 - Phase 2 was sharded on 2026-10-02 (S2-1 … S2-9) and delivered on 2026-10-13. Phase 3

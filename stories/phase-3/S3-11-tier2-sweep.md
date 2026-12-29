@@ -2,10 +2,10 @@
 
 | | |
 | --- | --- |
-| **Status** | Todo |
+| **Status** | In progress. Plan approved 2026-12-30 (below, "The rules" and "Plan"), on Opus 5.6 |
 | **Closes** | DEC-2 (the revisit: the choice); DEC-26 (the sweep, stages 1–4); backlog: the lenient judge (measured), the tier-2 follow-ups (measured), `rag-eval check` recomputing the aggregates, NFR-2a's missed target (the rerank's levers, chosen) |
 | **Depends on** | S3-5 (the tier-1 tables), S3-10; the maintainer's hand labels |
-| **Model** | fable (runs on Opus 5.5 at max effort while Fable is unavailable; record it under Deviation) |
+| **Model** | fable (runs on Opus while Fable is unavailable; recorded under Deviation) |
 | **Plan-first** | yes |
 | **Branch** | `feat/s3-11-tier2-sweep`. Risky in cost rather than code: hours of GPU time, and the decisions that set v1.0's quality floors. |
 
@@ -18,6 +18,7 @@ levers:
 - the prompt (the refusal paraphrases, `glider-name`'s refusal, and LLM01's delimiting);
 - hybrid retrieval with its sparse encoder;
 - `min_score`;
+- the PDF chunks' soft hyphens (moved from S3-11b, 2026-12-30);
 - the rerank's cost, for NFR-2a (added at S3-7's close-out);
 - the model (the DEC-2 revisit).
 
@@ -86,19 +87,18 @@ read off the results. The golden set can show only large differences:
       inputs, so they ride S3-11b's one re-run.
     - **How:** each setting gets tier 1, and `scripts/bench_retrieval.py`'s NFR-2a timing on
       this CPU with the model idle: a few minutes each, no T4.
-    - **The rule, fixed with the others before stage 0** (its default): keep 20 candidates
-      and L-6 if they meet the target on the bumped chunks. Otherwise take the fastest
-      setting whose p95 is under 2 s and whose hit rate, MRR and recall each stay within
-      0.05 of that baseline's. If none qualifies, keep the baseline and record the miss for
-      S3-12's amend session, which then sets DEC-27 (a) from the measured p95.
+    - **The rule** is step 4 of stage 2 in "The rules". Its default here was the fastest setting
+      that passes; the maintainer chose the smallest change that passes (2026-12-30). If none
+      does, S3-12's amend session sets DEC-27 (a) from the measured p95.
 
   The choice is recorded here. The candidate runs use it through a scratch config, with a
   hybrid ingest on the T4 when hybrid is on; S3-11b sets it in `config.yaml`.
   - **On the chunks S3-11b ships** (caveat 37, added 2026-10-22). S3-5 measured with pypdf
     6.19.0, but S3-11b bumps it with `CHUNKING_VERSION` 2, which changed 7 of the 25 golden
     contexts. So S3-11 first repeats S3-5's dense-against-hybrid and `min_score` tables
-    with the bump, on its branch (about 15 minutes of tier 1, with S3-5's
-    `~/dev/rag-s3-5/run.sh`), and every candidate run uses those chunks.
+    with the bump, and every candidate run uses those chunks. S3-5's `~/dev/rag-s3-5/run.sh` does
+    not fit as it is: its dense runs read the live index, which holds 6.19.0's chunks. Copies of
+    its scripts in `~/dev/rag-s3-11/` do.
 - **Stage 3, the prompt**, with mistral, generated and scored on a Colab T4: v0.3's prompt
   against the revised one.
   - **The revision:**
@@ -115,9 +115,8 @@ read off the results. The golden set can show only large differences:
       same judge. The floors are not the bar here: they were set on CPU answers, scored by
       gemma2:9b.
 - **Stage 4, the model** (DEC-2), with the chosen prompt and retrieval, on the T4.
-  - **Candidates:** mistral, phi3, `qwen2:7b` if the maintainer pulled it, and a current
-    model if they named one. Its Ollama support on 0.22.1 is checked first; a newer Ollama
-    would ride the re-run (backlog line).
+  - **Candidates:** mistral and `qwen2.5:7b` (maintainer, 2026-12-30). The defaults also had phi3
+    and `qwen2:7b`: phi3 stays the fallback it is, and `qwen2:7b` gives way to its successor.
   - **The choice** (design review 2): mistral stays unless a candidate leads by at least
     0.10 in faithfulness (2 of 20 items) or 0.2 in the decline rate (1 of 5), with no metric
     behind by more than 0.05. A tie goes to the time to first token on this CPU, from one
@@ -154,6 +153,93 @@ read off the results. The golden set can show only large differences:
   - stage 2's `sources` p95 for each rerank setting tried (NFR-2a);
   - the T4's time to first token (DEC-27 b);
   - stage 0's count of answers that differ, and the context digests' comparison.
+
+## The rules (fixed 2026-12-30, before any run)
+
+These replace the defaults in "Scope" where the two differ. The commit that adds them comes before
+stage 0 and stage 2. The maintainer decided the rerank's order and stage 4's one candidate.
+
+- **Stage 0, the hardware.** It records how many of the 25 answers differ from the committed ones.
+  It decides nothing, and is quoted beside every later choice.
+- **Before any generation on Colab,** all 25 contexts match this host's file. If one differs, the
+  session stops there and the file comes back here.
+- **Stage 1, the judge.** Labels count as yes = 1, partly = 0.5 and no = 0. A *false faithful* is
+  a `no` answer scored 0.5 or more.
+  - Fewer false faithfuls wins, then the lower mean absolute error. A tie keeps gemma2:9b.
+  - An unscored answer is left out of the error. A judge that leaves more than 2 of the 20
+    unscored is out.
+  - The labels are written before their author sees gemma3's scores.
+- **Stage 2, retrieval,** on the chunks of pypdf 7.4.2, in this order:
+  1. **Hybrid on** only if it wins more questions than it loses, loses no hit dense had, and its
+     MRR is not lower (S3-5's rule). A win is a better first-hit rank.
+  2. **Soft hyphens joined** in the PDF loader, with the whitespace after them, if no hit is lost
+     and neither MRR nor recall falls. If they are joined, step 1 is checked again.
+  3. **`rrf_k` 10, or `prefetch` 20,** only by step 1's rule against 60 and 40. `avg_len` stays
+     100.76 unless the new chunks' mean differs from it by more than 5%.
+  4. **The rerank, for NFR-2a.** 20 candidates with MiniLM-L-6 stay if the worst p95 of three
+     passes is under 2 s. Otherwise the first setting that passes is taken, in this order: L-6 with
+     16, 12, then 10 candidates; L-4 with 20, then 12. To pass, the worst p95 of three is under
+     2 s, and hit rate, MRR and recall are each within 0.05 of the 20-candidate L-6 run. If none
+     passes, 20 and L-6 stay, and the miss goes to S3-12.
+  5. **`min_score`,** for the reranker step 4 chose: the highest of −4, −2, 0 and 2 that loses no
+     hit and no recall, else off. It comes last because its unit is that model's own logits.
+- **Stage 3, the prompt.** Both arms run with stage 2's settings, mistral, a T4 and the judge that
+  stage 1 chose. The revision stays if all three hold:
+  - the decline rate improves, or v0.3's prompt already declines 5 of 5;
+  - no answerable question newly declines, by the decline marker or by reading;
+  - no metric falls by more than 0.05.
+  - **If it fails,** one more arm has the delimiting and its system sentence alone, held to the
+    last two conditions. SRS §9's LLM01 needs the delimiting whatever the refusal wording does. If
+    that arm fails too, the maintainer decides.
+- **Stage 4, the model.** `qwen2.5:7b` replaces mistral only if it leads by 0.10 in faithfulness or
+  0.2 in the decline rate, with no metric behind by more than 0.05. Anything else keeps mistral.
+
+## Plan (approved 2026-12-30)
+
+**The date.** CI's Audit steps fail after 2027-01-20, for pypdf and for transformers.
+
+| When | What |
+| --- | --- |
+| to 1 January | the records, these rules and the code; the transformers pull request |
+| 2–4 January | stage 2, on this CPU |
+| 4–6 January | Colab session A: stage 0, stage 1's scoring, stage 3's generations. No labels needed |
+| by 8 January | the hand labels |
+| 9–10 January | Colab session B: stage 3's scorings, stage 4 |
+| 11–13 January | the records, two reviews, the merge |
+| 14–17 January | S3-11b |
+
+- **On 10 January, with session B not started:** stage 4 is dropped, and mistral stays.
+- **On 14 January, with no judge chosen:** gemma2:9b stays for stage 3 and S3-11b. Another judge
+  later costs one re-score, and no generation.
+- **On 17 January, if S3-11b cannot merge by the 20th:** the maintainer decides on a two-week
+  extension for pypdf alone.
+
+**transformers first,** in a pull request of its own (maintainer): 5.25.1, with the 25 contexts shown
+IDENTICAL, so the sweep measures the libraries that ship. If they differ, the bump moves into
+S3-11b's re-run, and stage 2 runs on it.
+
+**pypdf 7.4.2, not 7.2.0.** 7.3.1, 7.4.0, 7.4.1 and 7.4.2 each list security fixes that 7.2.0 lacks,
+so 7.2.0 invites the next advisory. The releases after 6.21.2, which S3-5 measured, also touch fonts
+and character widths, so its tables may not carry, and stage 2 repeats them.
+
+**The soft hyphens are decided here,** not in S3-11b: joining them changes the chunks, so a later
+decision would leave the sweep measured on chunks that do not ship.
+
+**Where the trials live.** Stage 2 runs in a copy of the repository, on the scratch collections
+`s3_11_keep` and `s3_11_join`. Colab clones `chore/s3-11-trial`, which never becomes a pull request:
+one commit has the chunks and the retrieval settings, the next the prompt and `format_docs`.
+
+**The estimates.**
+
+| Where | What | Estimate |
+| --- | --- | --- |
+| this CPU | stage 2: two ingests, up to 17 tier-1 runs, up to 18 timing passes | about 50 min |
+| T4, session A | setup 25 min; a generation 15; gemma3's scoring 55; two generations 30 | about 2 h |
+| T4, session B | setup 20 min; two scorings 70–100; stage 4's generation and scoring 55–70 | 2.5–3.2 h |
+| T4, only if the revision fails | one generation and one scoring | about 1 h |
+| T4, S3-11b | setup 20 min; one scoring 35–50 | about 1 h |
+
+A generation has not been timed on a T4. The 15 minutes are a guess, which stage 0 replaces.
 
 ## Out of scope
 
@@ -192,4 +278,8 @@ The stage tables and the costs are pasted below, run by run.
 
 ## Deviation from plan
 
-(Filled at close-out.)
+- **Model:** Opus 5.6, where the story routes to Fable, which is unavailable.
+- **The soft hyphens** moved here from S3-11b, and stage 2's order and rerank rule changed ("The
+  rules").
+
+(The rest is filled at close-out.)

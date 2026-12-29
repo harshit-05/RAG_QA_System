@@ -38,12 +38,12 @@ of scoring on the T4, by the judge S3-11 chose.
     - tier 1's floors are re-baselined in `eval/thresholds.yaml` (the baseline minus 0.05),
       on CI's numbers;
     - `min_score` goes on the reranker entry;
-  - **the chunks** (caveat 37, added 2026-10-22): pypdf to 6.21.2 or later, with
-    `CHUNKING_VERSION` 2, so the run's index is rebuilt from them, and S3-5's soft-hyphen
-    question decided in the same change (STATUS.md backlog). Then remove the date check and
-    the eleven pypdf `--ignore-vuln` (five from S3-5, three each from S3-6 and S3-7) from both Audit steps
-    in `ci.yml`, the main one and the
-    `eval` extra's that S3-9 adds: the exception ends here (DEC-24);
+  - **the chunks** (caveat 37): pypdf to the version S3-11's stage 2 measured, 7.4.2, with
+    `CHUNKING_VERSION` 2, so the run's index is rebuilt from them, and the soft hyphens as that
+    stage chose. Then remove the nineteen pypdf `--ignore-vuln` from both Audit steps in `ci.yml`,
+    and the date check, which by then covers pypdf alone: the exception ends here (DEC-24). If a
+    later pypdf is needed by then, `~/dev/rag-s3-5/pdf_extraction.py` shows whether it extracts the
+    corpus as 7.4.2 does;
   - **the model:** the chosen one as `pipeline.query.llm`. The others stay as entries (keep
     the alternatives as config axes).
 - **The run.**
