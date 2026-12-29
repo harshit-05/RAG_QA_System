@@ -142,19 +142,24 @@ def aggregate(scores: Sequence[ItemScore]) -> RetrievalScores:
     )
 
 
+def context_digest(docs: Sequence[Document]) -> str:
+    """The sha256 of :func:`~rag_qa.chain.format_docs` over ``docs``: the context the prompt
+    is rendered with. The one digest that ``--contexts-out``, an answers file and
+    ``check --with-index`` compare by (S3-11)."""
+    return hashlib.sha256(format_docs(docs).encode("utf-8")).hexdigest()
+
+
 def context_record(item: GoldenItem, docs: Sequence[Document], corpus_root: Path) -> dict[str, Any]:
     """What ``rag-eval retrieval --contexts-out`` keeps of one question's retrieval.
 
-    The sha256 of :func:`~rag_qa.chain.format_docs` over ``docs``, the context the prompt is
-    rendered with, and each chunk's citation in order: its corpus-relative source, and its
-    printed page when it has one. Nothing else: no score and no index generation, which a
-    store may change without changing a prompt.
+    :func:`context_digest` of ``docs``, and each chunk's citation in order: its
+    corpus-relative source, and its printed page when it has one. Nothing else: no score and
+    no index generation, which a store may change without changing a prompt.
     """
-    context = format_docs(docs)
     return {
         "id": item.id,
         "answerable": item.answerable,
-        "context_sha256": hashlib.sha256(context.encode("utf-8")).hexdigest(),
+        "context_sha256": context_digest(docs),
         "citations": [
             ref.source if ref.page is None else f"{ref.source}, p. {ref.page}"
             for ref in source_refs(list(docs), corpus_root)

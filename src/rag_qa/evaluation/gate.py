@@ -177,7 +177,8 @@ class Generator(_Run):
 class AnswerItem(_Run):
     """One golden question, answered through ``stream_answer``.
 
-    The token counts are the provider's (S3-7), and are left out of the file while unset.
+    The token counts are the provider's (S3-7), and ``context_sha256`` digests the context the
+    prompt was rendered with (S3-11). All three are left out of the file while unset.
     A run written before them must keep its identity (:func:`answers_identity`), which the
     committed scores record: fields dumped as ``null`` would change it, and ``check`` would
     call every earlier run stale (S3-7's plan; a test pins the committed run's).
@@ -193,6 +194,7 @@ class AnswerItem(_Run):
     total_ms: float
     input_tokens: int | None = Field(default=None, exclude_if=lambda value: value is None)
     output_tokens: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    context_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AnswersRun(_Run):
@@ -204,6 +206,9 @@ class AnswersRun(_Run):
     limit: int | None  # --limit, which a committed run never has
     fingerprint: dict[str, str]  # the four generation parts
     generator: Generator
+    #: The Qdrant server's version (S3-11): recorded, never hashed, and left out while unset,
+    #: as :class:`AnswerItem`'s later fields are.
+    qdrant: str | None = Field(default=None, exclude_if=lambda value: value is None)
     items: list[AnswerItem]
 
 
@@ -551,3 +556,24 @@ def digest_drift(answers: AnswersRun, scores: ScoresRun, live: Mapping[str, str]
                 f"re-run {rerun}"
             )
     return problems
+
+
+def context_drift(answers: AnswersRun, live: Mapping[str, str]) -> list[str]:
+    """``check --with-index``: each question's recorded context digest against ``live``, what
+    this machine's index gives it now, by id. A changed one means the committed answer was
+    made from another context: code, a library or the store moved it, and no fingerprint
+    part sees those (S3-2)."""
+    changed = [
+        item.id
+        for item in answers.items
+        if item.id in live and item.context_sha256 != live[item.id]
+    ]
+    if not changed:
+        return []
+    named = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+    return [
+        (
+            f"the contexts of {len(changed)} of {len(answers.items)} questions changed since the "
+            f"run ({named}): re-run generate and score"
+        )
+    ]

@@ -272,6 +272,18 @@ The stage tables and the costs are pasted below, run by run.
 - **The rules came first** (design review 2): the commit that fixed them precedes the first
   run's results.
 
+## Progress
+
+- **2026-12-30, the code the runs need** (nothing hashed; no run yet):
+  - `rag-eval check` recomputes the aggregates and failure counts, and holds the floors to them. In a
+    scratch copy, one faithfulness score set to 0.1 by hand was refused: 0.908 recorded, 0.863 from
+    the items. The committed run passes unchanged.
+  - `generate` records each context's digest and Qdrant's version, and `check --with-index` compares
+    the digests. On v0.3's run, which has none, it exits 1 and asks for a new generation, as it will
+    until S3-11b.
+  - **Shown:** the suite, 1,938 passed; the server tests, 22 passed on a throwaway Qdrant; the 25
+    contexts IDENTICAL to S3-2's; `rag-eval check` exit 0.
+
 ## Discovered
 
 (Filled during implementation.)

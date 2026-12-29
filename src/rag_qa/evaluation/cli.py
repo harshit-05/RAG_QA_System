@@ -23,7 +23,8 @@ directory, as usual.
 Exit codes, for every command: **0** it ran and passed; **1** it ran and failed: a floor
 is missed, or (``check``) the committed run is stale or its aggregates are not what its
 items give; **2** it could not run: a bad config, dataset, thresholds or run file, Qdrant
-unusable (``retrieval`` and ``generate``, which check it first), no usable index, Ollama or
+unusable (``retrieval``, ``generate`` and ``check --with-index``, which check it first), no
+usable index, Ollama or
 the judge unusable, a file it cannot write, a command-line usage error (as ``argparse``
 uses), or any other error while running (printed with its traceback). So exit 1 only ever
 means a measured verdict, which is how CI reads it (S2-3's second review). ``generate`` and
@@ -54,7 +55,13 @@ from rag_qa.components import build_store, preflight
 from rag_qa.config import ConfigError, load_config, resolve_config_path
 from rag_qa.evaluation.checkpoint import CheckpointError, checkpoint_path, discard
 from rag_qa.evaluation.dataset import ExpectedSource, GoldenItem, GoldenSetError, load_golden
-from rag_qa.evaluation.fingerprint import PARTS, FingerprintError, evaluation_of, fingerprint
+from rag_qa.evaluation.fingerprint import (
+    PARTS,
+    FingerprintError,
+    corpus_scan,
+    evaluation_of,
+    fingerprint,
+)
 from rag_qa.evaluation.gate import (
     GENERATION_METRICS,
     AnswerItem,
@@ -65,6 +72,7 @@ from rag_qa.evaluation.gate import (
     ThresholdsError,
     below_floors,
     below_generation_floors,
+    context_drift,
     digest_drift,
     disagreements,
     load_answers,
@@ -78,13 +86,19 @@ from rag_qa.evaluation.gate import (
     uncovered,
     write_run,
 )
-from rag_qa.evaluation.generation import StaleIndexError, generate
+from rag_qa.evaluation.generation import (
+    StaleIndexError,
+    check_index_current,
+    generate,
+    qdrant_version,
+)
 from rag_qa.evaluation.ragas_scoring import ScoreRequest, ScoringError, score
 from rag_qa.evaluation.retrieval import (
     CONTEXTS_VERSION,
     ItemScore,
     RetrievalScores,
     aggregate,
+    context_digest,
     context_record,
     evaluate_retrieval,
 )
@@ -136,8 +150,8 @@ def _crashed(what: str, error: Exception) -> int:
 
 def _store_problem(config: RagConfig) -> str | None:
     """Why the vector store cannot be used, or ``None``: the first check of the commands
-    that read the index, ``retrieval`` and ``generate`` (DEC-19). ``check`` and ``score``
-    never touch it, and CI's model-free job has no Qdrant to ask."""
+    that read the index, ``retrieval``, ``generate`` and ``check --with-index`` (DEC-19).
+    ``score`` and a plain ``check`` never touch it: CI's model-free job has no Qdrant to ask."""
     try:
         store = build_store(config)
         store.check()
@@ -557,6 +571,27 @@ def run_score(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _live_contexts(setup: _Setup, recorded: str | None) -> dict[str, str]:
+    """Each golden question's context digest from this machine's index, by id. Refuses an
+    index that lags the checkout, which would read as a change of contexts."""
+    if (problem := _store_problem(setup.config)) is not None:
+        raise _CannotRun(f"--with-index: {problem}")
+    live: dict[str, str] = {}
+    try:
+        check_index_current(setup.config, corpus_scan(setup.config))
+        now = qdrant_version(setup.config)
+        evaluate_retrieval(
+            setup.config,
+            setup.golden,
+            record=lambda item, docs: live.update({item.id: context_digest(docs)}),
+        )
+    except (FingerprintError, NoIndexError, StaleIndexError, StoreUnavailableError) as e:
+        raise _CannotRun(f"--with-index: {e}") from e
+    if recorded != now:  # not a failure: the digests say whether it mattered
+        print(f"Note: the run retrieved from Qdrant {recorded}, and this one is {now}")
+    return live
+
+
 def run_check(args: argparse.Namespace) -> int:
     """``rag-eval check``. Returns the exit status; see the module docstring."""
     try:
@@ -589,6 +624,14 @@ def run_check(args: argparse.Namespace) -> int:
         except OllamaError as e:
             return _cannot_run(f"--with-ollama: {e}")
         problems += digest_drift(answers, scores, live)
+    if args.with_index:
+        if any(item.context_sha256 is None for item in answers.items):
+            problems.append("the run recorded no context digests: re-run generate and score")
+        else:
+            try:
+                problems += context_drift(answers, _live_contexts(setup, answers.qdrant))
+            except _CannotRun as e:
+                return _cannot_run(e)
     below = below_generation_floors(scores.aggregate, floors)
     problems += too_many_unscored(scores, floors)
 
@@ -739,6 +782,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-ollama",
         action="store_true",
         help="also compare the recorded model digests with the live ones (local only)",
+    )
+    check_.add_argument(
+        "--with-index",
+        action="store_true",
+        help="also retrieve for every golden question, and compare each context with the one "
+        "its answer was made from (local only: needs the index and the embedder)",
     )
     generate_.set_defaults(run=run_generate)
     score_.set_defaults(run=run_score)

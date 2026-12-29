@@ -6,7 +6,9 @@ fake embedder, and the llm is a fake chat model, so nothing needs Ollama or a do
 
 import asyncio
 import dataclasses
+import hashlib
 import json
+import shutil
 import socket
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from conftest import (
     FAKE_ANSWER,
     MISTRAL_DIGEST,
     REAL_CONFIG,
+    REPO_ROOT,
     FakeCollector,
     FakeOllama,
     MakeConfig,
@@ -24,13 +27,24 @@ from conftest import (
     use_fakes,
 )
 
-from rag_qa.chain import build_query_pipeline
+from rag_qa.chain import build_query_pipeline, format_docs
 from rag_qa.components import OLLAMA_HINT
 from rag_qa.config import load_config
 from rag_qa.evaluation import fingerprint as fp
-from rag_qa.evaluation.cli import EXIT_CANNOT_RUN, EXIT_OK, main
+from rag_qa.evaluation.cli import EXIT_CANNOT_RUN, EXIT_FLOOR_MISSED, EXIT_OK, main
 from rag_qa.evaluation.dataset import load_golden
-from rag_qa.evaluation.gate import Generator, load_answers
+from rag_qa.evaluation.gate import (
+    AnswersRun,
+    Generator,
+    JudgeRecord,
+    ScoreItem,
+    ScoresRun,
+    aggregate_of,
+    answers_identity,
+    failures_of,
+    load_answers,
+    write_run,
+)
 from rag_qa.evaluation.generation import answer, generator_record
 from rag_qa.observability import tracing
 from rag_qa.schema import RagConfig
@@ -122,6 +136,24 @@ def test_an_answer_records_its_providers_token_counts(evals: Path) -> None:
     item = load_golden(evals.parent / "eval" / "eval_dataset.jsonl")[0]
     answered = asyncio.run(answer(pipeline, item))
     assert (answered.input_tokens, answered.output_tokens) == (700, 42)
+
+
+def test_an_answer_records_the_digest_of_the_context_its_prompt_got(
+    evals: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rendered: list[str] = []
+
+    def spy(docs: Any) -> str:
+        rendered.append(format_docs(docs))
+        return rendered[-1]
+
+    monkeypatch.setattr("rag_qa.answering.format_docs", spy)
+    llm = StreamingFakeChatModel()
+    pipeline = dataclasses.replace(build_query_pipeline(load_config(evals)), llm=llm)
+    item = load_golden(evals.parent / "eval" / "eval_dataset.jsonl")[0]
+    answered = asyncio.run(answer(pipeline, item))
+    assert rendered and rendered[-1] in llm.prompts[-1]
+    assert answered.context_sha256 == hashlib.sha256(rendered[-1].encode()).hexdigest()
 
 
 def test_generate_traces_nothing_with_an_endpoint_left_in_the_shell(
@@ -474,3 +506,150 @@ def dead_url() -> str:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+# ---- check --with-index (S3-11) ------------------------------------------------------------
+
+
+def commit_scores(config_file: Path, answers: AnswersRun) -> None:
+    """Commit ``answers`` and passing scores of them, with the real floors and judge file."""
+    eval_dir = config_file.parent / "eval"
+    for name in ("judge.Modelfile", "thresholds.yaml"):
+        shutil.copy(REPO_ROOT / "eval" / name, eval_dir / name)
+    golden = load_golden(eval_dir / "eval_dataset.jsonl")
+    items = [
+        ScoreItem(id=i.id, answerable=True, scores=dict.fromkeys(fp.METRICS, 1.0))
+        if i.answerable
+        else ScoreItem(id=i.id, answerable=False, declined=True)
+        for i in answers.items
+    ]
+    scores = ScoresRun(
+        generated_at=answers.generated_at,
+        scored_at=answers.generated_at,
+        limit=None,
+        answers=answers_identity(answers),
+        fingerprint=fp.fingerprint(load_config(config_file), golden, eval_dir),
+        generator=answers.generator,
+        judge=JudgeRecord(
+            model="rag-judge",
+            digest="a" * 64,
+            base="gemma2:9b",
+            base_digest=None,
+            num_ctx=8192,
+            served_context=8192,
+            max_prompt_tokens=1,
+            max_completion_tokens=1,
+            mode="json",
+            embedding_model="fake",
+        ),
+        versions={},
+        failures=failures_of(items, {}),
+        aggregate=aggregate_of(items),
+        items=items,
+    )
+    write_run(answers, eval_dir / "runs" / "answers-latest.json")
+    write_run(scores, eval_dir / "runs" / "generation-latest.json")
+
+
+@pytest.fixture
+def committed(evals: Path) -> tuple[Path, AnswersRun]:
+    """A run generated from the index as it is, scored and committed."""
+    assert generate(evals) == EXIT_OK
+    answers = load_answers(evals.parent / "eval" / "runs" / "answers-latest.json")
+    commit_scores(evals, answers)
+    return evals, answers
+
+
+def check(config_file: Path, *args: str) -> int:
+    return main(["check", "--config", str(config_file), *args])
+
+
+def test_with_index_passes_while_the_contexts_are_the_run_s(
+    committed: tuple[Path, AnswersRun], capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_file, answers = committed
+    assert answers.qdrant is not None
+    assert all(item.context_sha256 for item in answers.items)
+    assert check(config_file, "--with-index") == EXIT_OK, capsys.readouterr().err
+    assert "Note: the run retrieved" not in capsys.readouterr().out
+
+
+def test_with_index_catches_a_context_that_moved(
+    committed: tuple[Path, AnswersRun],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A code change to how a context is rendered moves no part here (the fingerprint's probe
+    # is held still), so only the digests can tell.
+    config_file, _ = committed
+    monkeypatch.setattr(
+        "rag_qa.evaluation.retrieval.format_docs", lambda docs: "Context: " + format_docs(docs)
+    )
+    assert check(config_file) == EXIT_OK
+    assert check(config_file, "--with-index") == EXIT_FLOOR_MISSED
+    err = capsys.readouterr().err
+    assert "the contexts of 3 of 3 questions changed since the run (notes, report, capital)" in err
+
+
+def test_with_index_names_only_the_questions_that_moved(
+    committed: tuple[Path, AnswersRun], capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_file, answers = committed
+    moved = answers.items[1].model_copy(update={"context_sha256": "0" * 64})
+    items = [answers.items[0], moved, answers.items[2]]
+    commit_scores(config_file, answers.model_copy(update={"items": items}))
+    assert check(config_file, "--with-index") == EXIT_FLOOR_MISSED
+    assert "the contexts of 1 of 3 questions changed since the run (report)" in (
+        capsys.readouterr().err
+    )
+
+
+def test_with_index_notes_another_qdrant_and_passes(
+    committed: tuple[Path, AnswersRun], capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_file, answers = committed
+    commit_scores(config_file, answers.model_copy(update={"qdrant": "1.0.0"}))
+    assert check(config_file, "--with-index") == EXIT_OK
+    assert "Note: the run retrieved from Qdrant 1.0.0, and this one is" in capsys.readouterr().out
+
+
+def test_with_index_refuses_a_run_without_digests_before_it_retrieves(
+    committed: tuple[Path, AnswersRun],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # v0.3's committed run is one. It still loads, and a plain check still passes it.
+    config_file, answers = committed
+    items = [item.model_copy(update={"context_sha256": None}) for item in answers.items]
+    commit_scores(config_file, answers.model_copy(update={"qdrant": None, "items": items}))
+    text = (config_file.parent / "eval" / "runs" / "answers-latest.json").read_text()
+    assert "context_sha256" not in text and "qdrant" not in text
+
+    def no_retrieval(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("there is nothing to compare, so nothing should be retrieved")
+
+    monkeypatch.setattr("rag_qa.evaluation.cli.evaluate_retrieval", no_retrieval)
+    assert check(config_file) == EXIT_OK
+    assert check(config_file, "--with-index") == EXIT_FLOOR_MISSED
+    assert "the run recorded no context digests: re-run generate" in capsys.readouterr().err
+
+
+def test_with_index_cannot_run_without_a_usable_index(
+    committed: tuple[Path, AnswersRun],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_file, _ = committed
+    monkeypatch.setenv(ENV_QDRANT_COLLECTION, "no_index")
+    assert check(config_file, "--with-index") == EXIT_CANNOT_RUN
+    assert "--with-index: " in capsys.readouterr().err
+    assert check(config_file) == EXIT_OK  # a plain check never asks Qdrant
+
+
+def test_with_index_refuses_an_index_that_lags_the_corpus(
+    committed: tuple[Path, AnswersRun], sample_corpus: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_file, _ = committed
+    (sample_corpus / "notes.txt").write_text("Edited after the last ingest.\n")
+    assert check(config_file, "--with-index") == EXIT_CANNOT_RUN
+    assert "not up to date with the corpus" in capsys.readouterr().err

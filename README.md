@@ -948,7 +948,7 @@ v0.3 baseline is hit rate 0.950, MRR 0.796 and recall 0.858, with the reranker o
 
 | Command | Does | Cost |
 | --- | --- | --- |
-| `rag-eval generate` | answers all 25 questions the way users get answers, and records the answers, the chunks each prompt got and the timings in `eval/runs/answers-latest.json` | about 70 min on this laptop CPU; needs the index and `mistral` |
+| `rag-eval generate` | answers all 25 questions the way users get answers, and records the answers, the chunks each prompt got with their digest, and the timings in `eval/runs/answers-latest.json` | about 70 min on this laptop CPU; needs the index and `mistral` |
 | `rag-eval score` | scores those answers with RAGAs (faithfulness, answer relevancy, context precision, context recall) using a local judge, plus the decline rate on the 5 unanswerable questions; writes `eval/runs/generation-latest.json` | 13–18 h on a CPU, about 35 min on a Colab T4: score on a GPU notebook (below) |
 | `rag-eval check` | compares the committed run with this checkout and the floors | instant; no models, no Ollama. The last step of CI's `check` job |
 
@@ -971,6 +971,9 @@ produced it, and `check` fails on any part that moved, naming the re-run that fi
 refuses a file that was edited by hand.
 
 Code is not fingerprinted: after a change that alters answers, re-run tier 2 by hand.
+`rag-eval check --with-index`, run locally, covers the retrieval half of that. It retrieves for all
+25 questions and fails if a context is no longer the one its answer was made from. It needs Qdrant,
+the index and a run that recorded the digests, which the v0.3 baseline did not.
 The v0.3 baseline is faithfulness 0.908, answer relevancy 0.719, context precision
 0.920, context recall 1.000 and decline rate 0.6, and each floor is 0.05 below. A hand
 check found the judge lenient: it scored two wrong answers as faithful. So read tier 2

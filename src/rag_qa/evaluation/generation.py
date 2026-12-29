@@ -4,9 +4,10 @@ Each question goes through :func:`rag_qa.answering.stream_answer`, the stream th
 and the API render (DEC-14), so tier 2 measures exactly what users get. The run records,
 per question, the answer, the chunks the prompt got (``contexts``, which RAGAs judges
 against), the sources as the stream reported them, the time to the first token and
-to the end, and the provider's token counts (S3-7). It also records the four generation
-parts of the fingerprint (:mod:`.fingerprint`) and the generator's Ollama digest, which is
-recorded, never hashed.
+to the end, the provider's token counts (S3-7) and the digest of the context the prompt was
+rendered with (S3-11), which ``check --with-index`` compares. It also records the four
+generation parts of the fingerprint (:mod:`.fingerprint`), and the generator's Ollama digest
+and Qdrant's version, which are recorded, never hashed.
 ``rag-eval score`` then needs only this file, so scoring can run on Colab (DEC-15).
 
 **The index must match the corpus and config the run records.** The fingerprint is
@@ -29,7 +30,7 @@ from langchain_core.runnables import RunnableLambda
 
 from rag_qa.answering import Done, Sources, Token, stream_answer
 from rag_qa.chain import QueryPipeline, RetrievalQuery, build_query_pipeline, check_index
-from rag_qa.components import configured_sparse
+from rag_qa.components import build_store, configured_sparse
 from rag_qa.evaluation.checkpoint import Checkpoint, CheckpointError
 from rag_qa.evaluation.dataset import GoldenItem
 from rag_qa.evaluation.fingerprint import GENERATION_PARTS, corpus_part, corpus_scan, fingerprint
@@ -42,9 +43,11 @@ from rag_qa.evaluation.gate import (
     ollama_root,
     ollama_tag,
 )
+from rag_qa.evaluation.retrieval import context_digest
 from rag_qa.ingest import CorpusScan
 from rag_qa.manifest import CHUNKING_VERSION, Manifest, diff, same_sparse
 from rag_qa.schema import RagConfig
+from rag_qa.vectorstore import server_version
 
 #: The ``_target_`` whose model is an Ollama tag, so has a digest to record.
 OLLAMA_CHAT = "langchain_ollama.ChatOllama"
@@ -113,6 +116,15 @@ def generator_record(config: RagConfig) -> Generator:
     return Generator(ref=ref, model=model, digest=digest)
 
 
+def qdrant_version(config: RagConfig) -> str:
+    """The version of the server retrieval runs in: IDF and RRF are computed there (DEC-26)."""
+    store = build_store(config)
+    try:
+        return server_version(store)
+    finally:
+        store.close()
+
+
 def _recording(pipeline: QueryPipeline, captured: list[Document]) -> QueryPipeline:
     """``pipeline`` whose retrieval also keeps what it returned in ``captured``: exactly
     the chunks the prompt is rendered over, in the order it numbers them."""
@@ -155,6 +167,7 @@ async def answer(pipeline: QueryPipeline, item: GoldenItem) -> AnswerItem:
         total_ms=done.total_ms,
         input_tokens=done.input_tokens,
         output_tokens=done.output_tokens,
+        context_sha256=context_digest(captured),
     )
 
 
@@ -193,10 +206,12 @@ async def generate(
     questions it already holds are not asked again (:mod:`.checkpoint`). It resumes only a
     run with the same generation parts, generator (digest included) and ``limit``;
     otherwise it raises :class:`~.checkpoint.CheckpointError`. ``note`` hears that a run
-    resumed.
+    resumed. Qdrant's version is not part of that identity, so a resumed run records the
+    last session's; each answer's context digest is its own.
     """
     parts, scan = _prepare(config, golden)
     generator = generator_record(config)
+    qdrant = qdrant_version(config)
     items = list(golden if limit is None else golden[:limit])
     generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     store = None
@@ -258,5 +273,6 @@ async def generate(
         limit=limit,
         fingerprint=parts,
         generator=generator,
+        qdrant=qdrant,
         items=answers,
     )

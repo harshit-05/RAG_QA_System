@@ -914,6 +914,9 @@ and a hashed digest would make every CI run stale.
 - Locally, where Ollama is present, `rag-eval check --with-ollama` also compares the
   recorded digests with the live ones. A re-pulled `mistral` is then caught, but only on
   a machine that can see it. That is stated as a limit, not hidden.
+- Since S3-11 the answers file also records Qdrant's version and each question's context digest,
+  and `rag-eval check --with-index` compares the digests with what the local index gives
+  (DEC-26's as-built note).
 
 **Thresholds** are the first measured baseline minus a tolerance. The story that measures
 each tier sets them: S2-3 for tier 1, S2-5b for tier 2. They are only ever raised
@@ -3259,6 +3262,14 @@ hashed input, and S3-11b commits them.**
   - stage 2 takes the smallest rerank change that meets NFR-2 (a), not the fastest;
   - stage 3 has a fallback arm with LLM01's delimiting alone;
   - stage 4 has one candidate, `qwen2.5:7b` (maintainer).
+- **_As built in S3-11,_ the code the runs need:**
+  - `score` and `check` share the aggregates' arithmetic, in `evaluation/gate.py`. `check` holds the
+    floors to what the items give, and refuses a file that disagrees with its items (exit 1).
+  - An answer records `context_sha256`, the digest `--contexts-out` writes, and the run records
+    `qdrant`. Both stay out of the file while unset, so v0.3's run keeps its identity (caveat 40).
+  - `check --with-index` retrieves the golden questions and fails (exit 1) on a context that moved,
+    or on a run without digests. An index that lags the checkout, or no Qdrant, is exit 2. Another
+    Qdrant version is a note: the digests say whether it mattered.
 
 **DEC-27 — NFR-2 is revised rather than bought** (maintainer). This resolves ADR-016.
 
