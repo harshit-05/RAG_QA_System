@@ -1027,7 +1027,9 @@ as ours.
   without the variables of its frames.
 - **Not every stderr line is JSON.** The model loader's own `Loading weights` progress bar
   still prints between JSON lines when a model loads; `HF_HUB_DISABLE_PROGRESS_BARS=1`
-  silences it. The embedding progress bar is off in JSON mode.
+  silences it. So does the Hugging Face Hub's own warning for each cached model when
+  `HF_HUB_OFFLINE=1`; `HF_HUB_VERBOSITY=error` silences that. The image sets both. The embedding
+  progress bar is off in JSON mode.
 
 ### Metrics
 
@@ -1348,9 +1350,8 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
 An ignore is allowed only for an advisory with no fixed release, with its reason and date
-beside it in `ci.yml`. There are two exceptions (STATUS.md, caveat 37), and both end on
-2027-01-20 at the latest: pypdf's, whose fixed releases change the chunks, and transformers',
-whose flaw is in a server command nothing here runs.
+beside it in `ci.yml`. There is one exception (STATUS.md, caveat 37), and it ends on 2027-01-20 at
+the latest: pypdf's, whose fixed releases change the chunks.
 
 CI's second job, `eval-retrieval`, starts Qdrant as a service, ingests the corpus into
 it, runs tier 1 against its floors, and runs the `qdrant_server` tests. It downloads the
