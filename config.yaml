@@ -221,6 +221,7 @@ components:
       model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
       top_n: 5
       device: cpu
+      min_score: -4
     # Same model on a GPU, for Colab/Kaggle: needs the CUDA torch variant (see the
     # embedders' note 2). On this host it fails fast, as the _cuda embedders do.
     ms_marco_minilm_cuda:
@@ -283,11 +284,11 @@ pipeline:
     embedder: components.embedders.minilm_cpu
     # BM25 sparse vectors beside the embeddings, for a hybrid retriever (DEC-20). Unset:
     # the index has none, and a hybrid retriever is refused at load.
-    #   sparse_encoder: components.sparse_encoders.bm25
+    sparse_encoder: components.sparse_encoders.bm25
 
   query:
     llm: components.llms.mistral_ollama
-    retriever: components.retrievers.vector_search
+    retriever: components.retrievers.hybrid
     # Reranking is on because tier 1 said so (S2-4, 2026-10-04). The retriever fetches
     # reranker_candidates chunks in place of its own k, and the reranker keeps the best
     # top_n (5). The two lines go together: comment out both to switch it off, and the

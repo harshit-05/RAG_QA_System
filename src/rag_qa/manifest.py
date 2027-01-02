@@ -45,7 +45,7 @@ MANIFEST_VERSION: Final = 2
 #: text-splitters upgrade that changes their output. Then every index rebuilds in full,
 #: rather than keeping the old chunks of every unchanged file for good.
 #: ``tests/test_ingest_incremental.py`` pins the sample corpus's chunks to it.
-CHUNKING_VERSION: Final = 1
+CHUNKING_VERSION: Final = 2
 
 #: The namespace of every chunk ID. Changing it would change every ID, so it never changes.
 CHUNK_NAMESPACE = uuid.uuid5(

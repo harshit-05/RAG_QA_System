@@ -21,11 +21,14 @@ author, title…) that ``PyPDFLoader`` copied onto every page. Nothing reads the
 content hash and ingestion timestamp of SRS §7.3 arrive with the Phase 2 manifest.
 """
 
+import re
 from pathlib import Path
 
 import docx2txt
 from langchain_core.documents import Document
 from pypdf import PdfReader
+
+_SOFT_HYPHEN = re.compile("\u00ad\\s*")
 
 
 class _FileLoader:
@@ -52,7 +55,10 @@ class PdfLoader(_FileLoader):
             Document(
                 # "plain" is pypdf's legacy extraction and what PyPDFLoader used;
                 # "layout" would change the text, hence the chunks, hence the index.
-                page_content=page.extract_text(extraction_mode="plain").strip(),
+                # A soft hyphen marks a word broken at a line end: join its halves.
+                page_content=_SOFT_HYPHEN.sub(
+                    "", page.extract_text(extraction_mode="plain")
+                ).strip(),
                 metadata=self._metadata(page=number, page_label=labels[number], total_pages=total),
             )
             for number, page in enumerate(reader.pages)
