@@ -1,0 +1,8 @@
+# A candidate judge (S3-11, stage 1), not the judge: nothing hashes this file until
+# evaluation.judge.modelfile in config.yaml names it. The parameters are judge.Modelfile's.
+# Build it with: ollama create rag-judge-gemma3 -f eval/judge.gemma3-12b.Modelfile
+FROM gemma3:12b
+PARAMETER num_ctx 8192
+PARAMETER num_predict 2048
+PARAMETER temperature 0
+PARAMETER seed 42
