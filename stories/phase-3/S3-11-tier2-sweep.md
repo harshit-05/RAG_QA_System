@@ -284,9 +284,62 @@ The stage tables and the costs are pasted below, run by run.
   - **Shown:** the suite, 1,938 passed; the server tests, 22 passed on a throwaway Qdrant; the 25
     contexts IDENTICAL to S3-2's; `rag-eval check` exit 0.
 
+- **2026-12-30, the transformers bump** is merged (PR #32, `be7cd86`; CI green on `main`, run
+  52638506153). It left the 25 contexts identical, so stage 2 ran on it.
+
+### Stage 2, retrieval (2026-12-31, this CPU, 5 minutes)
+
+**The choice: hybrid on, the soft hyphens joined, `rrf_k` 60, `prefetch` 40, 20 candidates with
+MiniLM-L-6, `min_score` −4.** A script applied the rules in their order, on scratch collections.
+On S3-5's recorded runs, the same script makes S3-5's choices.
+
+**pypdf 7.4.2 changes the whitespace of 460 of the 561 PDF pages** against 6.19.0, and nothing
+beyond whitespace. 6.21.2, which S3-5 tried, changed 105. The corpus becomes 1,697 chunks, from 1,708.
+
+| chunks | retriever | hit rate | MRR | recall |
+| --- | --- | --- | --- | --- |
+| 6.19.0, live today | dense | 0.950 | 0.7958 | 0.8583 |
+| 7.4.2, hyphens kept | dense | 0.950 | 0.7542 | 0.8667 |
+| 7.4.2, hyphens kept | hybrid | 1.000 | 0.8125 | 0.9583 |
+| 7.4.2, hyphens joined | dense | 0.950 | 0.7625 | 0.8667 |
+| **7.4.2, hyphens joined** | **hybrid** | **1.000** | **0.8167** | **0.9583** |
+
+1. **Hybrid is on.** It wins 3 (`glider-slm`, miss to 2; `glider-data-filtering`, 4 to 2;
+   `glider-purpose`, 2 to 1) and loses 1 (`siekmann-unification-hierarchy`, 3 to 4). It loses no
+   hit, and its MRR is higher. On the joined chunks it wins the same 3 and loses the same 1, 2 to 3.
+2. **The soft hyphens are joined.** With hybrid, 1 win, no loss, and neither MRR nor recall falls.
+   494 chunks had one.
+3. **`rrf_k` 10 ties on all 20 questions. `prefetch` 20** wins 1, loses 1, and lowers MRR. So 60 and
+   40 stay. The chunks' mean BM25 length is 96.68, within 5% of `avg_len`, which stays 100.76.
+4. **20 candidates with L-6 stay:** NFR-2a's p95 was 1.56, 1.52 and 1.56 s over three passes, under
+   2 s, so no smaller setting was tried.
+5. **`min_score` is −4.** It loses no hit and no recall, and leaves 1 of the 5 unanswerable
+   questions with no chunk. −2 loses `glider-name`.
+
+**Why NFR-2a holds now.** S3-7 measured 2.09 and 2.02 s. Today's live index takes 1.84 s on the same
+libraries (one pass), so part of the gain came before this story's changes, from the libraries or
+the host, and the rest with the new index. Nothing separates them further. S3-11b times it again.
+
+### The trial arms (2027-01-01)
+
+`chore/s3-11-trial` has two commits, and is never a pull request. **Arm A** is stage 2's choice with
+v0.3's prompt. **Arm B** adds the revision:
+
+- each chunk, with its file name, sits between `<document>` and `</document>`, and any such tag
+  inside it is escaped (`format_docs`, with a test for each way of writing the tag);
+- the prompt calls the documents data, never instructions;
+- the refusal sentence is to be used exactly, with nothing else;
+- an answer may be worded differently from the question, or stand in a title, for `glider-name`.
+
+No answer has been generated with arm B here, so that the T4 run is its first.
+
 ## Discovered
 
-(Filled during implementation.)
+- **S3-11b will have tests to change.** With arm A's settings, 61 tests fail: they take the shipped
+  config to be dense, without sparse vectors, on chunking version 1. 39 are `test_backup.py`'s. A
+  test config that fixes its own retriever and encoder would settle most of them.
+- **Qdrant publishes no attestation for its release binary,** unlike its images. Colab's copy is
+  checked against the sha256 that GitHub's release API gives.
 
 ## Deviation from plan
 

@@ -6,10 +6,15 @@
 ## Now
 
 **Next action: S3-11, the tier-2 sweep,** on `feat/s3-11-tier2-sweep`. Its plan is approved
-(2026-12-30), and its rules are in the story ("The rules"). The transformers bump has a pull request
-of its own, before stage 2.
+(2026-12-30), and its rules are in the story ("The rules").
 
-- **CI's Audit steps fail after 2027-01-20,** for pypdf and for transformers (caveat 37). S3-11 and
+- **The transformers bump is merged** (2026-12-29 UTC, PR #32, `be7cd86`; CI green, run 52638506153).
+- **Stage 2 is done** (2026-12-31): hybrid on, the soft hyphens joined, the rerank unchanged, and
+  `min_score` −4. Tier 1 goes from 0.950 / 0.796 / 0.858 to 1.000 / 0.817 / 0.958, and NFR-2a holds
+  at 1.56 s. Nothing of it is in `config.yaml` before S3-11b.
+- **Next: Colab session A** (stage 0, stage 3's generations, stage 1's scoring). It needs no labels.
+
+- **CI's Audit steps fail after 2027-01-20,** for pypdf (caveat 37). S3-11 and
   S3-11b fit before it with about three days to spare, by the story's calendar ("The date").
 - **Waiting on the maintainer:** the hand labels, by 8 January. Only the choice of judge needs them.
 
@@ -1701,8 +1706,8 @@ Items 15 onward come from the Phase 2 architecture pass (2026-10-02):
       (S3-11's plan, 2026-12-30), a major release past the measured 6.21.2: 7.3.1 to 7.4.2 list
       security fixes that 7.2.0 lacks. S3-11's stage 2 measures it.
     - **transformers has an exception too** (maintainer, 2026-12-23), with the same end:
-      GHSA-p9cj-vqc4-6qf6, in `transformers serve`, which nothing here runs. The fix is 5.25.0,
-      and a pull request of its own carries it before S3-11's stage 2 (the backlog's line). orjson's four advisories have no fixed release.
+      GHSA-p9cj-vqc4-6qf6, in `transformers serve`, which nothing here runs. The fix is 5.25.0.
+      **Ended 2026-12-29** by the bump to 5.25.1 (PR #32). orjson's four advisories have no fixed release.
     - filelock and OpenTelemetry had fixed releases, and were bumped.
 38. **The hosted fallback's client is not like Ollama's** (S3-6).
     - **langchain-openai 1.6.2 shares one async HTTP client between instances,** cached per
@@ -2175,7 +2180,7 @@ diffed this backlog against `main`'s: no line was dropped.
 
 - **Opened by S3-9 (2026-12-23), the version bumps it held back.** Each is a change of its own; the
   weekly run turns red when the ignores that cover them expire, on 2027-01-20.
-  - **transformers 5.25 or later.** It also moves huggingface-hub to 2.x, langchain-core to 1.9,
+  - **Closed 2026-12-29 (PR #32): transformers 5.25 or later.** It also moves huggingface-hub to 2.x, langchain-core to 1.9,
     langsmith (whose newer releases replace orjson with `meteorjson`, clearing orjson's four
     ignores in the main environment), sentence-transformers and tokenizers. The embeddings rest on
     it: prove the contexts IDENTICAL. **Owned by a pull request of its own** (maintainer,
