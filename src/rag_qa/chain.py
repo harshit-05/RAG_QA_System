@@ -26,6 +26,7 @@ of the legacy chain helpers: the ``RetrievalQA`` this replaces now lives only in
 maintenance-mode "classic" package, which application code never imports.
 """
 
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -240,10 +241,22 @@ def format_docs(docs: Sequence[Document]) -> str:
 
     The CLI prints sources with the same ``[n]`` numbering, so a citation in the
     answer maps directly to a line in the source list.
+
+    Each chunk, its file name included, sits between ``<document>`` and ``</document>``,
+    which the system prompt calls data and never instructions (OWASP LLM01). Neither can
+    close its delimiter or open another: :func:`_as_data` defuses any copy inside it.
     """
-    return "\n\n".join(
-        f"[{i}] ({citation(doc)})\n{doc.page_content}" for i, doc in enumerate(docs, 1)
-    )
+    numbered = (f"[{i}] ({citation(doc)})\n{doc.page_content}" for i, doc in enumerate(docs, 1))
+    return "\n\n".join(f"<document>\n{_as_data(text)}\n</document>" for text in numbered)
+
+
+#: The start of a ``document`` tag, opening or closing, however it is spaced or cased.
+_DELIMITER = re.compile(r"<(?=[\s/]*document\b)", re.IGNORECASE)
+
+
+def _as_data(text: str) -> str:
+    """``text`` with the ``<`` of every ``document`` tag in it escaped, and nothing else."""
+    return _DELIMITER.sub("&lt;", text)
 
 
 @dataclass(frozen=True)
