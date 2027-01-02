@@ -239,7 +239,9 @@ one commit has the chunks and the retrieval settings, the next the prompt and `f
 | T4, only if the revision fails | one generation and one scoring | about 1 h |
 | T4, S3-11b | setup 20 min; one scoring 35–50 | about 1 h |
 
-A generation has not been timed on a T4. The 15 minutes are a guess, which stage 0 replaces.
+A generation had not been timed on a T4, and the 15 minutes were a guess. **Session A measured
+(2027-01-02):** a generation about 2.5 min, and gemma3's scoring 30. So session B should take about
+2 h: setup 20 min, two scorings 60–70, and stage 4 about 35.
 
 ## Out of scope
 
@@ -333,6 +335,40 @@ v0.3's prompt. **Arm B** adds the revision:
 
 No answer has been generated with arm B here, so that the T4 run is its first.
 
+### Session A (2027-01-02, a Colab T4)
+
+Ollama 0.22.1, Qdrant 1.19.2, both indexes restored from this host's backups. **All 25 contexts matched
+this host's, for each of the three checkouts,** before anything was generated.
+
+**Stage 0, the hardware: 7 of the 25 answers differ** from the committed run's, on the same contexts,
+model digest and settings: 6 answerable and `unanswerable-yolo-gpus`. The decline rate does not move
+(3 of 5 on both). So a single answer that changes between two runs on different hardware says little.
+
+**Time to first token, for DEC-27 (b),** over the 25 questions:
+
+| run | median | p95 | longest | all 25 answers |
+| --- | --- | --- | --- | --- |
+| this CPU, the committed run | 148 s | 227 s | 269 s | 69.1 min |
+| T4, v0.3's configuration | 4.3 s | 5.9 s | 6.0 s | 2.3 min |
+| T4, arm A | 3.7 s | 5.5 s | 19.6 s | 2.4 min |
+| T4, arm B | 3.6 s | 5.6 s | 5.8 s | 2.1 min |
+
+**Stage 3, the two conditions that need no judge.** Both hold for the revision, arm B against arm A:
+
+| | T4, v0.3's configuration | arm A | arm B |
+| --- | --- | --- | --- |
+| unanswerable questions declined | 3 of 5 | 2 of 5 | **5 of 5** |
+| answerable questions declined | `glider-name` | `glider-name`, `glider-slm` | `glider-slm` |
+
+- **The decline rate improves,** and no answerable question newly declines, by the marker or by
+  reading. Arm B hedges on `glider-name`, where arm A declines.
+- **Against v0.3, `glider-slm` is a new decline.** Arm A has it too, so stage 2's retrieval brings it
+  and not the prompt, though tier 1 counts that question as a win (miss to 2).
+- **The third condition,** no metric falling by more than 0.05, waits for the judge.
+
+**Stage 1's scoring by gemma3:12b is complete** (25 items, 30 minutes). Its scores stay unread until
+the hand labels are written.
+
 ## Discovered
 
 - **S3-11b will have tests to change.** With arm A's settings, 61 tests fail: they take the shipped
@@ -340,6 +376,15 @@ No answer has been generated with arm B here, so that the T4 run is its first.
   test config that fixes its own retriever and encoder would settle most of them.
 - **Qdrant publishes no attestation for its release binary,** unlike its images. Colab's copy is
   checked against the sha256 that GitHub's release API gives.
+- **Ollama 0.22.1 can no longer pull `gemma3:12b`** (session A: HTTP 412, "requires a newer version").
+  The registry moved the tag to a build for Ollama's llama.cpp runner. The tag's earlier weights are
+  still served by digest, `sha256:e8ad13ef…748de` (8.1 GB, q4_K_M, March 2025), and session A builds
+  a local `gemma3:12b` from them with the original template and parameters. So stage 1 keeps its
+  model and its Ollama.
+  - **If gemma3 wins,** S3-11b must settle where the base comes from: `FROM gemma3:12b` alone no
+    longer builds on 0.22.1, and the registry may stop serving the old weights.
+  - **The others are not affected** (2027-01-03): 0.22.1 still starts pulling `mistral`, `gemma2:9b`
+    and `qwen2.5:7b`. Any of them could move the same way.
 
 ## Deviation from plan
 

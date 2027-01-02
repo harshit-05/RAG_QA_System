@@ -12,7 +12,11 @@
 - **Stage 2 is done** (2026-12-31): hybrid on, the soft hyphens joined, the rerank unchanged, and
   `min_score` −4. Tier 1 goes from 0.950 / 0.796 / 0.858 to 1.000 / 0.817 / 0.958, and NFR-2a holds
   at 1.56 s. Nothing of it is in `config.yaml` before S3-11b.
-- **Next: Colab session A** (stage 0, stage 3's generations, stage 1's scoring). It needs no labels.
+- **Colab session A is done** (2027-01-02). 7 of 25 answers differ between the T4 and this CPU on the
+  same contexts. The prompt revision declines 5 of 5 (v0.3's prompt: 2 of 5 on the same chunks) and
+  adds no decline, so it needs only its scores. But stage 2's retrieval makes `glider-slm` decline,
+  which v0.3 answers. The story has the tables.
+- **Next: the hand labels,** then stage 1's choice of judge, then Colab session B (about 2 h).
 
 - **CI's Audit steps fail after 2027-01-20,** for pypdf (caveat 37). S3-11 and
   S3-11b fit before it with about three days to spare, by the story's calendar ("The date").
